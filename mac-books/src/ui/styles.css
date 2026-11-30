@@ -880,7 +880,9 @@ input {
   position: absolute;
   top: 46px;
   right: 8px;
-  width: min(296px, calc(100% - 16px));
+  width: min(312px, calc(100% - 16px));
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
   padding: 12px;
   border-radius: 12px;
   background: var(--reader-bg);
@@ -891,6 +893,67 @@ input {
   display: flex;
   flex-direction: column;
   gap: 11px;
+}
+
+.pref-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.font-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.font-chip {
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 7px;
+  border: 1px solid var(--reader-border);
+  background: var(--reader-surface);
+  color: var(--reader-fg);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.font-chip:hover {
+  border-color: var(--accent);
+}
+
+.font-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.custom-font-row {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.custom-font-row input {
+  flex: 1;
+  min-width: 0;
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--reader-border);
+  background: var(--reader-surface);
+  color: var(--reader-fg);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.custom-font-row input:focus {
+  border-color: var(--accent);
 }
 
 .pref-row {

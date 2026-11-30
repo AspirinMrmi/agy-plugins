@@ -27,9 +27,55 @@ interface BookmarkEntry {
 interface ReaderPrefs {
   fontSize: number;
   lineHeight: number;
-  fontFamily: 'serif' | 'sans' | 'system';
+  fontFamily: string;
   readerTheme: 'auto' | 'paper' | 'light' | 'night';
   viewMode: 'scroll' | 'paginated';
+}
+
+interface FontPreset {
+  id: string;
+  label: string;
+  stack: string;
+}
+
+const FONT_PRESETS: FontPreset[] = [
+  { id: 'songti', label: '宋体', stack: '"Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif' },
+  { id: 'kaiti', label: '楷体', stack: '"Kaiti SC", "STKaiti", "BiauKaiHK", Georgia, serif' },
+  { id: 'fangsong', label: '仿宋', stack: '"STFangsong", "FangSong", "Songti SC", Georgia, serif' },
+  { id: 'pingfang', label: '苹方', stack: '"PingFang SC", "Hiragino Sans GB", -apple-system, sans-serif' },
+  { id: 'lantinghei', label: '兰亭黑', stack: '"Lantinghei SC", "Hiragino Sans GB", "PingFang SC", sans-serif' },
+  { id: 'yuanti', label: '圆体', stack: '"Yuanti SC", "Hiragino Maru Gothic ProN", "PingFang SC", sans-serif' },
+  { id: 'hiragino', label: '冬青黑', stack: '"Hiragino Sans GB", "Hiragino Sans", "PingFang SC", sans-serif' },
+  { id: 'system', label: '系统', stack: 'var(--font-sans, -apple-system, BlinkMacSystemFont, sans-serif)' },
+  { id: 'newyork', label: 'New York', stack: 'ui-serif, "New York", "Songti SC", Georgia, serif' },
+  { id: 'charter', label: 'Charter', stack: '"Charter", "Songti SC", Georgia, serif' },
+  { id: 'palatino', label: 'Palatino', stack: '"Palatino", "Songti SC", Georgia, serif' },
+  { id: 'georgia', label: 'Georgia', stack: '"Georgia", "Songti SC", serif' },
+];
+
+const FONT_ALIAS: Record<string, string> = {
+  serif: 'songti',
+  sans: 'pingfang',
+};
+
+function normalizeFontKey(raw: string): string {
+  return FONT_ALIAS[raw] ?? raw;
+}
+
+function sanitizeCustomFontName(raw: string): string {
+  return raw.replace(/["'\\;{}<>]/g, '').trim().slice(0, 64);
+}
+
+function resolveFontStack(fontFamily: string): string {
+  const key = normalizeFontKey(fontFamily);
+  if (key.startsWith('custom:')) {
+    const customName = sanitizeCustomFontName(key.slice('custom:'.length));
+    if (customName) {
+      return `"${customName}", "Songti SC", "PingFang SC", serif`;
+    }
+  }
+  const preset = FONT_PRESETS.find((f) => f.id === key);
+  return preset ? preset.stack : FONT_PRESETS[0].stack;
 }
 
 interface BookItem {
@@ -171,7 +217,7 @@ const state = {
   prefs: {
     fontSize: 17,
     lineHeight: 1.8,
-    fontFamily: 'serif',
+    fontFamily: 'songti',
     readerTheme: 'auto',
     viewMode: 'scroll',
   } as ReaderPrefs,
@@ -232,12 +278,7 @@ function applyPrefsToCss(): void {
   const root = document.documentElement;
   root.style.setProperty('--reader-font-size', `${state.prefs.fontSize}px`);
   root.style.setProperty('--reader-line-height', String(state.prefs.lineHeight));
-  const fontMap: Record<ReaderPrefs['fontFamily'], string> = {
-    serif: '"Songti SC", "STSong", "Noto Serif CJK SC", Georgia, Cambria, serif',
-    sans: '"PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif',
-    system: 'var(--font-sans, system-ui, -apple-system, sans-serif)',
-  };
-  root.style.setProperty('--reader-font-family', fontMap[state.prefs.fontFamily]);
+  root.style.setProperty('--reader-font-family', resolveFontStack(state.prefs.fontFamily));
 
   const shell = document.querySelector('.reader-shell');
   if (shell) {
@@ -1206,6 +1247,10 @@ function renderReaderOverlay(): void {
 
   if (state.overlay === 'prefs') {
     const p = state.prefs;
+    const normalizedFont = normalizeFontKey(p.fontFamily);
+    const customFontVal = normalizedFont.startsWith('custom:')
+      ? normalizedFont.slice('custom:'.length)
+      : '';
     host.innerHTML = `
       <div class="drawer-backdrop" id="overlay-backdrop" style="background:transparent">
         <div class="prefs-popover" id="prefs-popover-card">
@@ -1227,12 +1272,28 @@ function renderReaderOverlay(): void {
             </div>
           </div>
 
-          <div class="pref-row">
+          <div class="pref-block">
             <span class="pref-label">字体</span>
-            <div class="segmented">
-              <button class="seg-btn ${p.fontFamily === 'serif' ? 'active' : ''}" data-font-family="serif">衬线宋</button>
-              <button class="seg-btn ${p.fontFamily === 'sans' ? 'active' : ''}" data-font-family="sans">无衬线</button>
-              <button class="seg-btn ${p.fontFamily === 'system' ? 'active' : ''}" data-font-family="system">默认</button>
+            <div class="font-grid">
+              ${FONT_PRESETS.map(
+                (f) => `
+                <button
+                  class="font-chip ${normalizedFont === f.id ? 'active' : ''}"
+                  data-font-family="${f.id}"
+                  style="font-family:${escapeHtml(f.stack)}"
+                  title="${escapeHtml(f.label)}"
+                >${escapeHtml(f.label)}</button>
+              `,
+              ).join('')}
+            </div>
+            <div class="custom-font-row">
+              <input
+                id="custom-font-input"
+                type="text"
+                placeholder="输入本机字体名，如 LXGW WenKai"
+                value="${escapeHtml(customFontVal)}"
+              />
+              <button class="primary-btn" id="apply-custom-font-btn" style="height:27px;padding:0 9px;font-size:11.5px">应用</button>
             </div>
           </div>
 
@@ -1637,9 +1698,21 @@ document.addEventListener('click', async (ev) => {
   }
   const ffBtn = target.closest<HTMLElement>('[data-font-family]');
   if (ffBtn) {
+    const val = ffBtn.dataset.fontFamily || 'songti';
     void updatePrefs({
-      fontFamily: ffBtn.dataset.fontFamily as ReaderPrefs['fontFamily'],
+      fontFamily: val,
     });
+    return;
+  }
+  if (target.closest('#apply-custom-font-btn')) {
+    const inp = document.getElementById('custom-font-input') as HTMLInputElement | null;
+    const cleaned = sanitizeCustomFontName(inp?.value || '');
+    if (!cleaned) {
+      showToast('请输入本地已安装的字体名称');
+      return;
+    }
+    void updatePrefs({ fontFamily: `custom:${cleaned}` });
+    showToast(`已切换字体：${cleaned}`);
     return;
   }
   const vmBtn = target.closest<HTMLElement>('[data-view-mode]');
@@ -1772,6 +1845,15 @@ document.addEventListener('keydown', (ev) => {
   if (inInput && ev.key === 'Enter' && target.id === 'book-search-input') {
     ev.preventDefault();
     void executeBookSearch();
+    return;
+  }
+  if (inInput && ev.key === 'Enter' && target.id === 'custom-font-input') {
+    ev.preventDefault();
+    const cleaned = sanitizeCustomFontName((target as HTMLInputElement).value || '');
+    if (cleaned) {
+      void updatePrefs({ fontFamily: `custom:${cleaned}` });
+      showToast(`已切换字体：${cleaned}`);
+    }
     return;
   }
 

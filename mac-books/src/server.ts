@@ -66,9 +66,9 @@ export interface BookmarkEntry {
 }
 
 export interface ReaderPrefs {
-  fontSize: number; // 14..26
-  lineHeight: number; // 1.4..2.2
-  fontFamily: 'serif' | 'sans' | 'system';
+  fontSize: number; // 13..28
+  lineHeight: number; // 1.3..2.4
+  fontFamily: string; // preset key or 'custom:<fontName>'
   readerTheme: 'auto' | 'paper' | 'light' | 'night';
   viewMode: 'scroll' | 'paginated';
 }
@@ -84,7 +84,7 @@ interface PersistedState {
 const DEFAULT_PREFS: ReaderPrefs = {
   fontSize: 17,
   lineHeight: 1.8,
-  fontFamily: 'serif',
+  fontFamily: 'songti',
   readerTheme: 'auto',
   viewMode: 'scroll',
 };
@@ -684,7 +684,7 @@ server.registerTool(
     inputSchema: z.object({
       fontSize: z.number().min(13).max(28).optional(),
       lineHeight: z.number().min(1.3).max(2.4).optional(),
-      fontFamily: z.enum(['serif', 'sans', 'system']).optional(),
+      fontFamily: z.string().min(1).max(100).optional(),
       readerTheme: z.enum(['auto', 'paper', 'light', 'night']).optional(),
       viewMode: z.enum(['scroll', 'paginated']).optional(),
     }),
