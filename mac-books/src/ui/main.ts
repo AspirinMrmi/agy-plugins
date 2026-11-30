@@ -210,6 +210,7 @@ const state = {
 let toastTimer: number | null = null;
 let saveProgressTimer: number | null = null;
 let coverFetchInFlight = false;
+let isRestoringPosition = false;
 
 function showToast(msg: string): void {
   let el = document.getElementById('mb-toast');
@@ -392,12 +393,18 @@ async function openBook(bookId: string, spineIndex?: number, anchor?: string): P
     return;
   }
 
+  if (saveProgressTimer !== null) {
+    window.clearTimeout(saveProgressTimer);
+    saveProgressTimer = null;
+  }
   state.view = 'reader';
   state.activeBook = book;
   state.loadingChapter = true;
   state.readerError = '';
   state.overlay = null;
   state.selectionText = '';
+  state.pageIndex = 0;
+  state.totalPages = 1;
   renderRoot();
 
   try {
@@ -429,6 +436,7 @@ async function openBook(bookId: string, spineIndex?: number, anchor?: string): P
     state.bookmarks = data?.bookmarks ?? [];
     state.chapter = data?.chapter ?? null;
     state.scrollRatio = data?.progress?.scrollRatio ?? 0;
+    state.pageIndex = 0;
     state.lastBookId = bookId;
     state.loadingChapter = false;
 
@@ -437,6 +445,7 @@ async function openBook(bookId: string, spineIndex?: number, anchor?: string): P
       book.progress = data.progress;
     }
 
+    isRestoringPosition = true;
     renderRoot();
     restorePositionAfterChapterLoad(anchor);
   } catch (err) {
@@ -454,6 +463,10 @@ async function loadChapter(
   const total = state.chapter?.totalSpine ?? state.activeBook.chapterCount;
   if (spineIndex < 0 || (total > 0 && spineIndex >= total)) return;
 
+  if (saveProgressTimer !== null) {
+    window.clearTimeout(saveProgressTimer);
+    saveProgressTimer = null;
+  }
   state.loadingChapter = true;
   state.selectionText = '';
   state.highlightKeyword = opts?.highlight ?? '';
@@ -481,11 +494,17 @@ async function loadChapter(
 
     state.chapter = data.chapter;
     state.scrollRatio = opts?.targetRatio ?? 0;
+    state.pageIndex = 0;
     if (data.progress && state.activeBook) {
       state.activeBook.progress = data.progress;
     }
 
+    isRestoringPosition = true;
     renderChapterIntoDom();
+    if (state.prefs.viewMode === 'scroll' && state.scrollRatio === 0 && !opts?.anchor && !state.highlightKeyword) {
+      const vp = document.getElementById('reader-viewport');
+      if (vp) vp.scrollTop = 0;
+    }
     updateReaderChrome();
     restorePositionAfterChapterLoad(opts?.anchor, opts?.jumpToEndPage);
   } catch (err) {
@@ -563,39 +582,58 @@ async function updatePrefs(patch: Partial<ReaderPrefs>): Promise<void> {
 // Pagination & Scroll Restoration
 // ============================================================================
 
-function recalculatePagination(preserveRatio = false): void {
+function measurePagination(): void {
   const viewport = document.getElementById('reader-viewport');
   const article = document.getElementById('reader-article');
   if (!viewport || !article || state.prefs.viewMode !== 'paginated') return;
 
   const vw = Math.max(240, viewport.clientWidth);
   const colWidth = vw - 40;
+  const prevTransition = article.style.transition;
+  article.style.transition = 'none';
   article.style.columnWidth = `${colWidth}px`;
   article.style.columnGap = '40px';
   article.style.transform = 'translateX(0px)';
 
   const totalWidth = article.scrollWidth;
-  const pages = Math.max(1, Math.round((totalWidth + 40) / vw));
-  state.totalPages = pages;
-
-  if (preserveRatio) {
-    state.pageIndex = Math.min(pages - 1, Math.max(0, Math.round(state.scrollRatio * (pages - 1))));
-  } else {
-    state.pageIndex = Math.min(pages - 1, Math.max(0, state.pageIndex));
-  }
-
-  applyPageTransform();
+  state.totalPages = Math.max(1, Math.round((totalWidth + 40) / vw));
+  article.style.transition = prevTransition;
 }
 
-function applyPageTransform(): void {
+function recalculatePagination(preserveRatio = false): void {
+  if (state.prefs.viewMode !== 'paginated') return;
+  measurePagination();
+
+  if (preserveRatio) {
+    state.pageIndex = Math.min(
+      state.totalPages - 1,
+      Math.max(0, Math.round(state.scrollRatio * Math.max(0, state.totalPages - 1))),
+    );
+  } else {
+    state.pageIndex = Math.min(state.totalPages - 1, Math.max(0, state.pageIndex));
+  }
+
+  applyPageTransform(false);
+}
+
+function applyPageTransform(shouldSave = true, instant = false): void {
   const viewport = document.getElementById('reader-viewport');
   const article = document.getElementById('reader-article');
   if (!viewport || !article || state.prefs.viewMode !== 'paginated') return;
   const vw = viewport.clientWidth;
-  article.style.transform = `translateX(${-state.pageIndex * vw}px)`;
+  if (instant) {
+    article.style.transition = 'none';
+    article.style.transform = `translateX(${-state.pageIndex * vw}px)`;
+    void article.offsetWidth;
+    article.style.transition = '';
+  } else {
+    article.style.transform = `translateX(${-state.pageIndex * vw}px)`;
+  }
   state.scrollRatio = state.totalPages > 1 ? state.pageIndex / (state.totalPages - 1) : 0;
   updateReaderChrome();
-  scheduleSaveProgress();
+  if (shouldSave) {
+    scheduleSaveProgress();
+  }
 }
 
 function stepPage(delta: number): void {
@@ -604,7 +642,7 @@ function stepPage(delta: number): void {
     const next = state.pageIndex + delta;
     if (next >= 0 && next < state.totalPages) {
       state.pageIndex = next;
-      applyPageTransform();
+      applyPageTransform(true);
       return;
     }
     if (delta > 0 && state.chapter.spineIndex + 1 < state.chapter.totalSpine) {
@@ -623,52 +661,70 @@ function stepPage(delta: number): void {
 
 function restorePositionAfterChapterLoad(anchor?: string, jumpToEndPage?: boolean): void {
   const viewport = document.getElementById('reader-viewport');
-  if (!viewport) return;
+  if (!viewport) {
+    isRestoringPosition = false;
+    return;
+  }
 
   requestAnimationFrame(() => {
-    if (state.prefs.viewMode === 'paginated') {
-      recalculatePagination(false);
-      if (jumpToEndPage) {
-        state.pageIndex = Math.max(0, state.totalPages - 1);
-      } else if (anchor) {
-        const targetEl =
-          document.getElementById(anchor) ||
-          viewport.querySelector(`[name="${CSS.escape(anchor)}"]`);
-        if (targetEl instanceof HTMLElement) {
-          const vw = Math.max(1, viewport.clientWidth);
+    try {
+      if (state.prefs.viewMode === 'paginated') {
+        measurePagination();
+        if (jumpToEndPage) {
+          state.pageIndex = Math.max(0, state.totalPages - 1);
+        } else if (anchor) {
+          const targetEl =
+            document.getElementById(anchor) ||
+            viewport.querySelector(`[name="${CSS.escape(anchor)}"]`);
+          if (targetEl instanceof HTMLElement) {
+            const vw = Math.max(1, viewport.clientWidth);
+            state.pageIndex = Math.min(
+              state.totalPages - 1,
+              Math.max(0, Math.floor(targetEl.offsetLeft / vw)),
+            );
+          } else {
+            state.pageIndex = 0;
+          }
+        } else if (state.highlightKeyword) {
+          const firstMark = viewport.querySelector('mark.search-hit');
+          if (firstMark instanceof HTMLElement) {
+            const vw = Math.max(1, viewport.clientWidth);
+            state.pageIndex = Math.min(
+              state.totalPages - 1,
+              Math.max(0, Math.floor(firstMark.offsetLeft / vw)),
+            );
+          } else {
+            state.pageIndex = 0;
+          }
+        } else {
           state.pageIndex = Math.min(
             state.totalPages - 1,
-            Math.max(0, Math.floor(targetEl.offsetLeft / vw)),
+            Math.max(0, Math.round(state.scrollRatio * Math.max(0, state.totalPages - 1))),
           );
-        } else {
-          state.pageIndex = 0;
         }
+        applyPageTransform(Boolean(jumpToEndPage || anchor), true);
       } else {
-        state.pageIndex = Math.min(
-          state.totalPages - 1,
-          Math.max(0, Math.round(state.scrollRatio * Math.max(0, state.totalPages - 1))),
-        );
-      }
-      applyPageTransform();
-    } else {
-      if (anchor) {
-        const targetEl =
-          document.getElementById(anchor) ||
-          viewport.querySelector(`[name="${CSS.escape(anchor)}"]`);
-        if (targetEl instanceof HTMLElement) {
-          targetEl.scrollIntoView({ block: 'start' });
-          return;
+        if (anchor) {
+          const targetEl =
+            document.getElementById(anchor) ||
+            viewport.querySelector(`[name="${CSS.escape(anchor)}"]`);
+          if (targetEl instanceof HTMLElement) {
+            targetEl.scrollIntoView({ block: 'start' });
+            return;
+          }
         }
-      }
-      if (state.highlightKeyword) {
-        const firstMark = viewport.querySelector('mark.search-hit');
-        if (firstMark instanceof HTMLElement) {
-          firstMark.scrollIntoView({ block: 'center' });
-          return;
+        if (state.highlightKeyword) {
+          const firstMark = viewport.querySelector('mark.search-hit');
+          if (firstMark instanceof HTMLElement) {
+            firstMark.scrollIntoView({ block: 'center' });
+            return;
+          }
         }
+        const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+        viewport.scrollTop = Math.round(state.scrollRatio * maxScroll);
       }
-      const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      viewport.scrollTop = Math.round(state.scrollRatio * maxScroll);
+    } finally {
+      isRestoringPosition = false;
     }
   });
 }
@@ -1301,7 +1357,7 @@ function bindViewportScrollListener(): void {
   viewport.addEventListener(
     'scroll',
     () => {
-      if (state.prefs.viewMode !== 'scroll' || state.loadingChapter) return;
+      if (state.prefs.viewMode !== 'scroll' || state.loadingChapter || isRestoringPosition) return;
       const maxScroll = Math.max(1, viewport.scrollHeight - viewport.clientHeight);
       state.scrollRatio = Math.min(1, Math.max(0, viewport.scrollTop / maxScroll));
       updateReaderChrome();
