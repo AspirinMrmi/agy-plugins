@@ -9,8 +9,9 @@ const execFileAsync = promisify(execFile);
 
 export type TtsEngineModel =
   | 'gemini-3.8-flash-tts'
-  | 'gemini-2.5-pro-preview-tts'
+  | 'gemini-3.8-flash-lite-tts'
   | 'gemini-2.5-flash-preview-tts'
+  | 'gemini-2.5-pro-preview-tts'
   | 'cloud-chirp3-hd';
 
 export interface TtsPublicConfig {
@@ -36,6 +37,7 @@ export interface SynthesizeResult {
   ok: boolean;
   audioDataUri?: string;
   mimeType?: string;
+  usedModel?: string;
   fromCache?: boolean;
   durationEstSec?: number;
   error?: string;
@@ -43,7 +45,17 @@ export interface SynthesizeResult {
 
 const DEFAULT_MODEL: TtsEngineModel = 'gemini-3.8-flash-tts';
 const DEFAULT_VOICE = 'Kore';
-const MAX_CACHE_FILES = 80;
+const MAX_CACHE_FILES = 120;
+
+const GEMINI_FALLBACK_CHAIN: string[] = [
+  'gemini-3.8-flash-tts',
+  'gemini-3.8-flash-lite-tts',
+  'gemini-2.5-flash-preview-tts',
+  'gemini-2.5-pro-preview-tts',
+];
+
+// Track temporary 429 cooldowns per model so subsequent paragraphs skip exhausted models immediately
+const modelCooldownUntilMs = new Map<string, number>();
 
 // Map Gemini voice names to Google Cloud Chirp3-HD voice suffixes when using cloud-chirp3-hd
 const CLOUD_CHIRP_VOICE_MAP: Record<string, string> = {
@@ -345,11 +357,22 @@ async function callGeminiTtsApi(params: {
     }
 
     if (!res.ok) {
-      const apiErr =
-        (json.error as { message?: string } | undefined)?.message ||
-        rawText.slice(0, 240) ||
-        `HTTP ${res.status}`;
-      throw new Error(`Gemini TTS 请求失败 (${res.status}): ${apiErr}`);
+      const errObj = json.error as { message?: string; details?: Array<Record<string, unknown>> } | undefined;
+      const apiErr = errObj?.message || rawText.slice(0, 240) || `HTTP ${res.status}`;
+      if (res.status === 429) {
+        // Parse retryDelay if provided (e.g. "19875s" or "42s"), capped between 60s and 2h
+        let cooldownMs = 5 * 60 * 1000;
+        const retryInfo = errObj?.details?.find((d) => String(d['@type'] || '').includes('RetryInfo'));
+        const delayStr = String(retryInfo?.retryDelay || '');
+        const secMatch = delayStr.match(/^(\d+(?:\.\d+)?)s$/);
+        if (secMatch) {
+          cooldownMs = Math.min(2 * 3600 * 1000, Math.max(30 * 1000, Number.parseFloat(secMatch[1]) * 1000));
+        }
+        modelCooldownUntilMs.set(params.model, Date.now() + cooldownMs);
+      }
+      const err = new Error(`Gemini TTS 请求失败 (${res.status}): ${apiErr}`) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
     }
 
     const candidates = json.candidates as
@@ -485,60 +508,96 @@ export async function synthesizeSpeechSegment(
     };
   }
 
-  const model = (req.model || stored.model || DEFAULT_MODEL).trim();
+  const preferredModel = (req.model || stored.model || DEFAULT_MODEL).trim();
   const voice = (req.voice || stored.voice || DEFAULT_VOICE).trim();
   const stylePrompt = (req.stylePrompt ?? stored.stylePrompt ?? '').trim();
-
-  const cacheKey = crypto
-    .createHash('sha256')
-    .update(JSON.stringify({ v: 2, model, voice, stylePrompt, text: cleanText }))
-    .digest('hex')
-    .slice(0, 24);
-
   const dir = cacheDirPath(dataDir);
-  const audioFile = path.join(dir, `${cacheKey}.audio`);
-  const metaFile = path.join(dir, `${cacheKey}.meta.json`);
 
-  // Check disk cache first
-  if (fs.existsSync(audioFile) && fs.existsSync(metaFile)) {
-    try {
-      const buf = fs.readFileSync(audioFile);
-      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf-8')) as { mimeType?: string };
-      const mimeType = meta.mimeType || 'audio/wav';
-      const now = new Date();
-      fs.utimesSync(audioFile, now, now);
-      return {
-        ok: true,
-        mimeType,
-        audioDataUri: `data:${mimeType};base64,${buf.toString('base64')}`,
-        fromCache: true,
-      };
-    } catch {
-      // Fall through to re-synthesize if cache read fails
+  const makeCachePaths = (m: string) => {
+    const key = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ v: 2, model: m, voice, stylePrompt, text: cleanText }))
+      .digest('hex')
+      .slice(0, 24);
+    return {
+      audioFile: path.join(dir, `${key}.audio`),
+      metaFile: path.join(dir, `${key}.meta.json`),
+    };
+  };
+
+  // Build candidate model list: preferred model first (if not on 429 cooldown), then fallback Gemini TTS models
+  const candidateModels: string[] =
+    preferredModel === 'cloud-chirp3-hd'
+      ? ['cloud-chirp3-hd']
+      : [
+          preferredModel,
+          ...GEMINI_FALLBACK_CHAIN.filter((m) => m !== preferredModel),
+        ];
+
+  // 1. Check disk cache across candidate models first (even if a model is on 429 cooldown, cached audio is free!)
+  for (const m of candidateModels) {
+    const { audioFile, metaFile } = makeCachePaths(m);
+    if (fs.existsSync(audioFile) && fs.existsSync(metaFile)) {
+      try {
+        const buf = fs.readFileSync(audioFile);
+        const meta = JSON.parse(fs.readFileSync(metaFile, 'utf-8')) as { mimeType?: string };
+        const mimeType = meta.mimeType || 'audio/mp4';
+        const now = new Date();
+        fs.utimesSync(audioFile, now, now);
+        return {
+          ok: true,
+          mimeType,
+          usedModel: m,
+          audioDataUri: `data:${mimeType};base64,${buf.toString('base64')}`,
+          fromCache: true,
+        };
+      } catch {
+        // ignore broken cache entry
+      }
     }
   }
 
-  try {
-    const synthesized =
-      model === 'cloud-chirp3-hd'
-        ? await callCloudChirpTtsApi({ apiKey, voice, text: cleanText })
-        : await callGeminiTtsApi({ apiKey, model, voice, text: cleanText, stylePrompt });
+  // 2. Filter out models currently in active 429 cooldown (keep last resort if all are in cooldown)
+  const nowMs = Date.now();
+  const activeCandidates = candidateModels.filter(
+    (m) => (modelCooldownUntilMs.get(m) ?? 0) <= nowMs,
+  );
+  const modelsToTry = activeCandidates.length > 0 ? activeCandidates : [preferredModel];
 
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(audioFile, synthesized.buffer);
-    fs.writeFileSync(metaFile, JSON.stringify({ mimeType: synthesized.mimeType }), 'utf-8');
-    pruneCacheIfNeeded(dir);
+  let lastError = '语音合成失败';
+  for (const m of modelsToTry) {
+    try {
+      const synthesized =
+        m === 'cloud-chirp3-hd'
+          ? await callCloudChirpTtsApi({ apiKey, voice, text: cleanText })
+          : await callGeminiTtsApi({ apiKey, model: m, voice, text: cleanText, stylePrompt });
 
-    return {
-      ok: true,
-      mimeType: synthesized.mimeType,
-      audioDataUri: `data:${synthesized.mimeType};base64,${synthesized.buffer.toString('base64')}`,
-      fromCache: false,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+      const { audioFile, metaFile } = makeCachePaths(m);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(audioFile, synthesized.buffer);
+      fs.writeFileSync(metaFile, JSON.stringify({ mimeType: synthesized.mimeType }), 'utf-8');
+      pruneCacheIfNeeded(dir);
+
+      return {
+        ok: true,
+        mimeType: synthesized.mimeType,
+        usedModel: m,
+        audioDataUri: `data:${synthesized.mimeType};base64,${synthesized.buffer.toString('base64')}`,
+        fromCache: false,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      const status = (err as { status?: number } | undefined)?.status;
+      // Fail over to next model on 429 (quota/rate limit) or 404/503 (preview unavailability)
+      if (status === 429 || status === 404 || status === 503) {
+        continue;
+      }
+      break;
+    }
   }
+
+  return {
+    ok: false,
+    error: lastError,
+  };
 }

@@ -17,7 +17,7 @@
   - **多级目录与书签摘录**：兼容 EPUB 2 NCX 与 EPUB 3 Nav 多级嵌套目录树（支持千章级长篇流畅筛选）、书签标记与划线摘录收藏。
   - **全书正文搜索**：支持跨章节全文检索，展示匹配片段预览并在跳转后高亮关键词。
   - **排版与护眼主题（`Aa`）**：内置 12 款 macOS 原生中英精选字体与本机自定义字体输入，支持字号、行距调节、四种阅读纸张（跟随系统 / 纯净纸白 / 暖色羊皮纸 / 夜间深色），以及 **上下滚动** / **左右翻页**（支持键盘 `←` / `→` 翻页）双模式。
-  - **沉浸听书模式（`🎧` Google AI TTS）**：接入 **Google AI Ultra / Gemini Studio TTS**（支持 `gemini-2.5-pro-preview-tts`、`gemini-2.5-flash-preview-tts`、`gemini-3.8-flash-tts` 及 Google Cloud `Chirp 3 HD`），内置 8 款中英双语 Studio 主播音色与语气导演提示，支持段落级同步高亮滚屏/翻页、下一段后台预合成零停顿连播、跨章自动续播、倍速调节（`0.8x`–`2.0x`）、定时关闭及本地音频缓存。
+  - **沉浸听书模式（`🎧` Google AI TTS）**：接入 **Google AI Ultra / Gemini Studio TTS**（支持 `gemini-3.8-flash-tts`、`gemini-3.8-flash-lite-tts`、`gemini-2.5-flash-preview-tts`、`gemini-2.5-pro-preview-tts` 及 Google Cloud `Chirp 3 HD`，内置 `429` 配额自动多模型无缝降级切换），提供 8 款中英双语 Studio 主播音色与语气导演提示，支持句段级无边框同步高亮与精准跨页自动翻页、后台预合成零停顿连播、跨章自动续播、倍速调节（`0.8x`–`2.0x`）、定时关闭及本地音频缓存。
   - **章节插图与看图灯箱**：自动内联展示 EPUB 章节配图，点击图片可放大预览。
   - **进度与偏好持久化**：阅读章节、滚动位置、书签摘录和排版设置实时保存至 `${PLUGIN_DATA}`。
 - **AI 伴读联动**：
@@ -94,7 +94,7 @@ cp -R ./agy-plugins/mac-books /path/to/your-workspace/.agents/plugins/mac-books
 2. **播放与快捷控制**：
    - 点击顶部 **`🎧`** 自动定位当前屏幕可见段落开始朗读，同步高亮当前句段并自动滚屏/翻页，章节结束后自动跨章续播。
    - 听书栏开启期间，**双击正文任意段落**即可直接跳到该段朗读，按 **空格键（`Space`）** 可随时播放/暂停。
-   - 底栏支持上一段/下一段（`⏮` / `⏭`）、倍速切换（`0.8x` / `1.0x` / `1.25x` / `1.5x` / `2.0x`）、定时关闭（`15m` / `30m` / `本章读完停止`），点击设置图标可切换模型（默认推荐 `gemini-3.8-flash-tts`，亦可选 `gemini-2.5-pro-preview-tts`、`gemini-2.5-flash-preview-tts`、`cloud-chirp3-hd`）、8 款双语 Studio 主播音色、自定义语气提示及一键清理本地音频缓存。
+   - 底栏支持上一段/下一段（`⏮` / `⏭`）、倍速切换（`0.8x` / `1.0x` / `1.25x` / `1.5x` / `2.0x`）、定时关闭（`15m` / `30m` / `本章读完停止`），点击设置图标可切换模型（默认推荐 `gemini-3.8-flash-tts`，支持 `gemini-3.8-flash-lite-tts`、`gemini-2.5-flash-preview-tts`、`gemini-2.5-pro-preview-tts`、`cloud-chirp3-hd` 及遇到单模型 `429` 日限额时自动切换备用模型）、8 款双语 Studio 主播音色、自定义语气提示及一键清理本地音频缓存。
 
 ### 排版与翻页设置（`Aa`）
 - 点击顶部 **`Aa`** 按钮可调节字号、行距、12 款 macOS 原生精选字体（宋体、楷体、仿宋、苹方、兰亭黑、圆体、冬青黑、New York、Charter、Palatino、Georgia 等，也支持输入任意本机已安装字体如 `LXGW WenKai`）、4 种纸张主题（跟随系统 / 白昼 / 暖色羊皮纸 / 夜间）以及 **上下滚动 / 左右翻页**（支持键盘 `←` / `→` 方向键翻页）。

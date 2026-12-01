@@ -143,6 +143,7 @@ interface TtsSegment {
   index: number;
   text: string;
   elements: HTMLElement[];
+  ranges: Range[];
 }
 
 interface LibraryPayload {
@@ -160,8 +161,18 @@ interface LibraryPayload {
 const TTS_MODELS: { id: string; label: string; desc: string }[] = [
   {
     id: 'gemini-3.8-flash-tts',
-    label: 'Google AI Ultra · Gemini 3.8 Flash TTS（推荐）',
-    desc: '新一代多语种高保真语音，响应最快、音质自然',
+    label: 'Google AI Ultra · Gemini 3.8 Flash TTS（推荐·自动容灾）',
+    desc: '新一代高保真语音；单模型日配额满时自动无缝切至备用模型',
+  },
+  {
+    id: 'gemini-3.8-flash-lite-tts',
+    label: 'Google AI · Gemini 3.8 Flash Lite TTS',
+    desc: '轻量极速多语种语音，独立配额池、响应极快',
+  },
+  {
+    id: 'gemini-2.5-flash-preview-tts',
+    label: 'Google AI · Gemini 2.5 Flash TTS',
+    desc: '经典快速语音合成模型，独立配额池',
   },
   {
     id: 'gemini-2.5-pro-preview-tts',
@@ -169,14 +180,9 @@ const TTS_MODELS: { id: string; label: string; desc: string }[] = [
     desc: '高表现力戏剧旁白模型（合成耗时较长）',
   },
   {
-    id: 'gemini-2.5-flash-preview-tts',
-    label: 'Google AI · Gemini 2.5 Flash TTS',
-    desc: '经典轻量快速语音合成模型',
-  },
-  {
     id: 'cloud-chirp3-hd',
     label: 'Google Cloud · Chirp 3 HD',
-    desc: '使用 Google Cloud Text-to-Speech API',
+    desc: '使用 Google Cloud Text-to-Speech API（无预览日次数限制）',
   },
 ];
 
@@ -317,6 +323,7 @@ const state = {
   } as TtsPublicConfig,
   ttsOpen: false,
   ttsStatus: 'idle' as 'idle' | 'synthesizing' | 'playing' | 'paused' | 'error',
+  ttsActiveModel: '',
   ttsError: '',
   ttsSegIndex: 0,
   ttsSleepMode: 'off' as 'off' | '15m' | '30m' | 'chapter',
@@ -1166,44 +1173,142 @@ function renderChapterIntoDom(): void {
 // Audiobook (TTS) Engine: Segmenting, Prefetching, Synchronized Highlighting
 // ============================================================================
 
-function splitLongParagraphText(text: string, maxLen = 120): string[] {
-  if (text.length <= maxLen) return [text];
-  const sentences = text.split(/(?<=[。！？.!?；;：\n])\s*/);
-  const chunks: string[] = [];
-  let cur = '';
-  for (const s of sentences) {
-    if (!s) continue;
-    if (cur.length + s.length <= maxLen) {
-      cur += s;
-    } else {
-      if (cur.trim()) chunks.push(cur.trim());
-      if (s.length <= maxLen) {
-        cur = s;
-      } else {
-        // Split extra-long single sentence on commas as well
-        const clauses = s.split(/(?<=[，,、])\s*/);
-        let sub = '';
-        for (const c of clauses) {
-          if (sub.length + c.length <= maxLen) {
-            sub += c;
-          } else {
-            if (sub.trim()) chunks.push(sub.trim());
-            if (c.length <= maxLen) {
-              sub = c;
-            } else {
-              for (let i = 0; i < c.length; i += maxLen) {
-                chunks.push(c.slice(i, i + maxLen));
-              }
-              sub = '';
-            }
-          }
+interface TextSlice {
+  start: number;
+  end: number;
+  text: string;
+}
+
+function splitBlockTextIntoSlices(rawText: string, maxLen = 185): TextSlice[] {
+  const slices: TextSlice[] = [];
+  const pushSlice = (start: number, end: number) => {
+    while (start < end && /\s/.test(rawText[start])) start++;
+    while (end > start && /\s/.test(rawText[end - 1])) end--;
+    if (end <= start) return;
+    const clean = rawText.slice(start, end).replace(/\s+/g, ' ').trim();
+    if (clean) slices.push({ start, end, text: clean });
+  };
+
+  if (rawText.trim().length <= maxLen) {
+    pushSlice(0, rawText.length);
+    return slices;
+  }
+
+  // Tokenize into sentence spans keeping exact rawText start/end indices
+  const sentenceRe = /[^。！？.!?；;：\n]+[。！？.!?；;：\n]*/g;
+  const spans: { start: number; end: number }[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = sentenceRe.exec(rawText)) !== null) {
+    spans.push({ start: m.index, end: m.index + m[0].length });
+  }
+  if (spans.length === 0) {
+    pushSlice(0, rawText.length);
+    return slices;
+  }
+
+  let curStart = -1;
+  let curEnd = -1;
+
+  const flushCur = () => {
+    if (curStart >= 0 && curEnd > curStart) {
+      pushSlice(curStart, curEnd);
+    }
+    curStart = -1;
+    curEnd = -1;
+  };
+
+  for (const sp of spans) {
+    const spCleanLen = rawText.slice(sp.start, sp.end).replace(/\s+/g, ' ').trim().length;
+    if (spCleanLen === 0) continue;
+
+    if (spCleanLen > maxLen) {
+      flushCur();
+      // Further split extra-long sentence on commas while preserving exact indices
+      const clauseRe = /[^，,、]+[，,、]*/g;
+      let cm: RegExpExecArray | null;
+      let subStart = -1;
+      let subEnd = -1;
+      const subText = rawText.slice(sp.start, sp.end);
+      while ((cm = clauseRe.exec(subText)) !== null) {
+        const cStart = sp.start + cm.index;
+        const cEnd = cStart + cm[0].length;
+        if (subStart === -1) {
+          subStart = cStart;
+          subEnd = cEnd;
+        } else if (rawText.slice(subStart, cEnd).replace(/\s+/g, ' ').trim().length <= maxLen) {
+          subEnd = cEnd;
+        } else {
+          pushSlice(subStart, subEnd);
+          subStart = cStart;
+          subEnd = cEnd;
         }
-        cur = sub;
       }
+      if (subStart >= 0 && subEnd > subStart) {
+        for (let pos = subStart; pos < subEnd; pos += maxLen) {
+          pushSlice(pos, Math.min(subEnd, pos + maxLen));
+        }
+      }
+      continue;
+    }
+
+    if (curStart === -1) {
+      curStart = sp.start;
+      curEnd = sp.end;
+    } else if (rawText.slice(curStart, sp.end).replace(/\s+/g, ' ').trim().length <= maxLen) {
+      curEnd = sp.end;
+    } else {
+      flushCur();
+      curStart = sp.start;
+      curEnd = sp.end;
     }
   }
-  if (cur.trim()) chunks.push(cur.trim());
-  return chunks.length > 0 ? chunks : [text.slice(0, maxLen)];
+  flushCur();
+  return slices;
+}
+
+function createRangeInElement(el: HTMLElement, charStart: number, charEnd: number): Range | null {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let pos = 0;
+  let startNode: Text | null = null;
+  let startOffset = 0;
+  let endNode: Text | null = null;
+  let endOffset = 0;
+  let lastTextNode: Text | null = null;
+
+  let n: Node | null;
+  while ((n = walker.nextNode())) {
+    const tn = n as Text;
+    const len = tn.nodeValue?.length ?? 0;
+    if (len === 0) continue;
+    lastTextNode = tn;
+
+    if (!startNode && charStart < pos + len) {
+      startNode = tn;
+      startOffset = Math.max(0, charStart - pos);
+    }
+    if (!endNode && charEnd <= pos + len) {
+      endNode = tn;
+      endOffset = Math.max(0, charEnd - pos);
+      break;
+    }
+    pos += len;
+  }
+
+  if (!startNode) return null;
+  if (!endNode && lastTextNode) {
+    endNode = lastTextNode;
+    endOffset = lastTextNode.nodeValue?.length ?? 0;
+  }
+  if (!endNode) return null;
+
+  try {
+    const range = document.createRange();
+    range.setStart(startNode, startOffset);
+    range.setEnd(endNode, endOffset);
+    return range;
+  } catch {
+    return null;
+  }
 }
 
 function buildTtsSegmentsFromDom(): void {
@@ -1217,7 +1322,6 @@ function buildTtsSegmentsFromDom(): void {
 
   for (const el of candidates) {
     if (el.closest('.chapter-end-nav')) continue;
-    // Only pick leaf block elements so parent wrappers don't duplicate child paragraphs
     if (el.querySelector(selector)) continue;
     const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
     if (txt.length > 0) {
@@ -1226,104 +1330,206 @@ function buildTtsSegmentsFromDom(): void {
   }
 
   if (leafBlocks.length === 0) {
-    const fallbackTxt = (article.textContent || '').replace(/\s+/g, ' ').trim();
-    if (fallbackTxt) {
-      for (const part of splitLongParagraphText(fallbackTxt, 115)) {
-        ttsSegments.push({ index: ttsSegments.length, text: part, elements: [article] });
-      }
+    const raw = article.textContent || '';
+    for (const sl of splitBlockTextIntoSlices(raw, 185)) {
+      const r = createRangeInElement(article, sl.start, sl.end);
+      ttsSegments.push({
+        index: ttsSegments.length,
+        text: sl.text,
+        elements: [article],
+        ranges: r ? [r] : [],
+      });
     }
     return;
   }
 
-  let accText = '';
-  let accEls: HTMLElement[] = [];
-  const TARGET_GROUP_LEN = 115;
-
-  const flushGroup = () => {
-    if (!accText.trim() || accEls.length === 0) {
-      accText = '';
-      accEls = [];
-      return;
-    }
-    const idx = ttsSegments.length;
-    for (const el of accEls) {
-      if (!el.hasAttribute('data-tts-seg')) {
-        el.setAttribute('data-tts-seg', String(idx));
-      }
-    }
-    ttsSegments.push({
-      index: idx,
-      text: accText.trim(),
-      elements: [...accEls],
-    });
-    accText = '';
-    accEls = [];
-  };
+  // Pending short heading (e.g. "第二章") to combine naturally with the opening sentence
+  let pendingHeading: { text: string; el: HTMLElement; range: Range | null } | null = null;
 
   for (const block of leafBlocks) {
-    const txt = (block.textContent || '').replace(/\s+/g, ' ').trim();
-    if (!txt) continue;
+    const raw = block.textContent || '';
+    const clean = raw.replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
 
-    if (txt.length > 130) {
-      flushGroup();
-      const parts = splitLongParagraphText(txt, 115);
-      parts.forEach((part, pIdx) => {
-        const idx = ttsSegments.length;
-        if (pIdx === 0) block.setAttribute('data-tts-seg', String(idx));
-        ttsSegments.push({ index: idx, text: part, elements: [block] });
-      });
+    const isShortHeading = /^H[1-6]$/.test(block.tagName) && clean.length <= 28;
+    if (isShortHeading && !pendingHeading) {
+      const r = createRangeInElement(block, 0, raw.length);
+      pendingHeading = { text: clean, el: block, range: r };
       continue;
     }
 
-    if (accText && accText.length + txt.length > TARGET_GROUP_LEN) {
-      flushGroup();
-    }
-    accText = accText ? `${accText} ${txt}` : txt;
-    accEls.push(block);
+    const slices = splitBlockTextIntoSlices(raw, 185);
+    slices.forEach((sl, sIdx) => {
+      const r = createRangeInElement(block, sl.start, sl.end);
+      const idx = ttsSegments.length;
+      if (sIdx === 0 && !block.hasAttribute('data-tts-seg')) {
+        block.setAttribute('data-tts-seg', String(idx));
+      }
 
-    if (accText.length >= 75) {
-      flushGroup();
+      if (pendingHeading && sIdx === 0) {
+        if (!pendingHeading.el.hasAttribute('data-tts-seg')) {
+          pendingHeading.el.setAttribute('data-tts-seg', String(idx));
+        }
+        const ranges: Range[] = [];
+        if (pendingHeading.range) ranges.push(pendingHeading.range);
+        if (r) ranges.push(r);
+        ttsSegments.push({
+          index: idx,
+          text: `${pendingHeading.text}。${sl.text}`,
+          elements: [pendingHeading.el, block],
+          ranges,
+        });
+        pendingHeading = null;
+      } else {
+        ttsSegments.push({
+          index: idx,
+          text: sl.text,
+          elements: [block],
+          ranges: r ? [r] : [],
+        });
+      }
+    });
+  }
+
+  if (pendingHeading) {
+    const idx = ttsSegments.length;
+    pendingHeading.el.setAttribute('data-tts-seg', String(idx));
+    ttsSegments.push({
+      index: idx,
+      text: pendingHeading.text,
+      elements: [pendingHeading.el],
+      ranges: pendingHeading.range ? [pendingHeading.range] : [],
+    });
+  }
+}
+
+function getCssHighlightsRegistry(): {
+  set(name: string, highlight: unknown): void;
+  delete(name: string): void;
+} | null {
+  const cssAny = CSS as unknown as {
+    highlights?: { set(name: string, h: unknown): void; delete(name: string): void };
+  };
+  return cssAny?.highlights ?? null;
+}
+
+function applyRangeHighlight(seg: TtsSegment): boolean {
+  const reg = getCssHighlightsRegistry();
+  const HighlightCtor = (
+    window as unknown as { Highlight?: new (...ranges: Range[]) => unknown }
+  ).Highlight;
+  if (reg && HighlightCtor && seg.ranges.length > 0) {
+    try {
+      reg.set('tts-active', new HighlightCtor(...seg.ranges));
+      return true;
+    } catch {
+      // fallback below
     }
   }
-  flushGroup();
+  return false;
 }
 
 function clearTtsHighlight(): void {
+  getCssHighlightsRegistry()?.delete('tts-active');
   document
     .querySelectorAll('#reader-article .tts-active-block')
     .forEach((el) => el.classList.remove('tts-active-block'));
 }
 
-function highlightAndFollowSegment(segIndex: number): void {
+function getSegmentRects(seg: TtsSegment): DOMRect[] {
+  const rects: DOMRect[] = [];
+  for (const r of seg.ranges) {
+    for (const cr of Array.from(r.getClientRects())) {
+      if (cr.width > 0.5 && cr.height > 0.5) rects.push(cr);
+    }
+  }
+  return rects;
+}
+
+function computeSegmentPageSpan(seg: TtsSegment): {
+  startPage: number;
+  endPage: number;
+  firstPageRatio: number;
+} {
+  const viewport = document.getElementById('reader-viewport');
+  const article = document.getElementById('reader-article');
+  if (!viewport || !article) return { startPage: 0, endPage: 0, firstPageRatio: 1 };
+  const vw = Math.max(1, viewport.clientWidth);
+  // Subtracting article.getBoundingClientRect().left cancels out any in-flight CSS translateX transition!
+  const artLeft = article.getBoundingClientRect().left;
+
+  const rects = getSegmentRects(seg);
+  if (rects.length === 0) {
+    const el = seg.elements[0];
+    if (!el) return { startPage: state.pageIndex, endPage: state.pageIndex, firstPageRatio: 1 };
+    const p = Math.min(state.totalPages - 1, Math.max(0, Math.floor(el.offsetLeft / vw)));
+    return { startPage: p, endPage: p, firstPageRatio: 1 };
+  }
+
+  let minPage = Infinity;
+  let maxPage = -Infinity;
+  const widthByPage = new Map<number, number>();
+  let totalWidth = 0;
+
+  for (const cr of rects) {
+    const relCenterX = cr.left + cr.width * 0.5 - artLeft;
+    const p = Math.min(state.totalPages - 1, Math.max(0, Math.floor(relCenterX / vw)));
+    if (p < minPage) minPage = p;
+    if (p > maxPage) maxPage = p;
+    widthByPage.set(p, (widthByPage.get(p) || 0) + cr.width);
+    totalWidth += cr.width;
+  }
+
+  const startPage = Number.isFinite(minPage) ? minPage : state.pageIndex;
+  const endPage = Number.isFinite(maxPage) ? maxPage : startPage;
+  const firstPageWidth = widthByPage.get(startPage) ?? totalWidth;
+  const firstPageRatio = totalWidth > 0 ? firstPageWidth / totalWidth : 1;
+  return { startPage, endPage, firstPageRatio };
+}
+
+function highlightAndFollowSegment(segIndex: number): {
+  startPage: number;
+  endPage: number;
+  firstPageRatio: number;
+} {
   clearTtsHighlight();
   const seg = ttsSegments[segIndex];
-  if (!seg || seg.elements.length === 0) return;
-
-  for (const el of seg.elements) {
-    el.classList.add('tts-active-block');
+  if (!seg || seg.elements.length === 0) {
+    return { startPage: state.pageIndex, endPage: state.pageIndex, firstPageRatio: 1 };
   }
 
-  const firstEl = seg.elements[0];
+  const usedCustomHighlight = applyRangeHighlight(seg);
+  if (!usedCustomHighlight) {
+    for (const el of seg.elements) {
+      el.classList.add('tts-active-block');
+    }
+  }
+
   const viewport = document.getElementById('reader-viewport');
-  if (!viewport || !firstEl) return;
+  if (!viewport) {
+    return { startPage: state.pageIndex, endPage: state.pageIndex, firstPageRatio: 1 };
+  }
 
   if (state.prefs.viewMode === 'paginated') {
-    const vw = Math.max(1, viewport.clientWidth);
-    const targetPage = Math.min(
-      state.totalPages - 1,
-      Math.max(0, Math.floor(firstEl.offsetLeft / vw)),
-    );
-    if (targetPage !== state.pageIndex) {
-      state.pageIndex = targetPage;
+    const span = computeSegmentPageSpan(seg);
+    if (span.startPage !== state.pageIndex) {
+      state.pageIndex = span.startPage;
       applyPageTransform(true);
     }
-  } else {
-    const vpRect = viewport.getBoundingClientRect();
-    const elRect = firstEl.getBoundingClientRect();
-    if (elRect.top < vpRect.top + 28 || elRect.bottom > vpRect.bottom - 36) {
-      firstEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return span;
+  }
+
+  const vpRect = viewport.getBoundingClientRect();
+  const rects = getSegmentRects(seg);
+  const firstRect = rects[0] ?? seg.elements[0]?.getBoundingClientRect();
+  const lastRect = rects[rects.length - 1] ?? firstRect;
+  if (firstRect && lastRect) {
+    if (firstRect.top < vpRect.top + 30 || lastRect.bottom > vpRect.bottom - 38) {
+      const targetTop = viewport.scrollTop + (firstRect.top - vpRect.top) - vpRect.height * 0.32;
+      viewport.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
     }
   }
+  return { startPage: 0, endPage: 0, firstPageRatio: 1 };
 }
 
 function findVisibleSegmentIndex(): number {
@@ -1332,22 +1538,38 @@ function findVisibleSegmentIndex(): number {
   if (!viewport) return 0;
 
   if (state.prefs.viewMode === 'paginated') {
-    const vw = Math.max(1, viewport.clientWidth);
-    const found = ttsSegments.find((s) => {
-      const el = s.elements[0];
-      return el && Math.floor(el.offsetLeft / vw) >= state.pageIndex;
-    });
-    return found ? found.index : 0;
+    const exactStart = ttsSegments.find((s) => computeSegmentPageSpan(s).startPage >= state.pageIndex);
+    if (exactStart) return exactStart.index;
+    const spanning = ttsSegments.find((s) => computeSegmentPageSpan(s).endPage >= state.pageIndex);
+    return spanning ? spanning.index : 0;
   }
 
   const vpRect = viewport.getBoundingClientRect();
   const found = ttsSegments.find((s) => {
-    const el = s.elements[0];
-    if (!el) return false;
-    const r = el.getBoundingClientRect();
-    return r.bottom > vpRect.top + 24;
+    const rects = getSegmentRects(s);
+    const r = rects[rects.length - 1] ?? s.elements[0]?.getBoundingClientRect();
+    return Boolean(r && r.bottom > vpRect.top + 24);
   });
   return found ? found.index : 0;
+}
+
+function findSegmentIndexForRange(targetRange: Range): number {
+  for (const seg of ttsSegments) {
+    for (const r of seg.ranges) {
+      try {
+        const endBeforeStart =
+          targetRange.compareBoundaryPoints(Range.START_TO_END, r) <= 0;
+        const startAfterEnd =
+          targetRange.compareBoundaryPoints(Range.END_TO_START, r) >= 0;
+        if (!endBeforeStart && !startAfterEnd) {
+          return seg.index;
+        }
+      } catch {
+        // ignore cross-root comparison errors
+      }
+    }
+  }
+  return -1;
 }
 
 function makeMemCacheKey(text: string): string {
@@ -1357,7 +1579,7 @@ function makeMemCacheKey(text: string): string {
 
 async function fetchSegmentAudioUri(
   segIndex: number,
-): Promise<{ ok: boolean; audioDataUri?: string; error?: string }> {
+): Promise<{ ok: boolean; audioDataUri?: string; usedModel?: string; error?: string }> {
   const seg = ttsSegments[segIndex];
   if (!seg) return { ok: false, error: '无效的朗读段落' };
 
@@ -1385,6 +1607,7 @@ async function fetchSegmentAudioUri(
       const data = res.structuredContent as {
         ok?: boolean;
         audioDataUri?: string;
+        usedModel?: string;
         error?: string;
       };
       if (data?.ok && data.audioDataUri) {
@@ -1393,7 +1616,7 @@ async function fetchSegmentAudioUri(
           if (firstKey) ttsMemCache.delete(firstKey);
         }
         ttsMemCache.set(key, data.audioDataUri);
-        return { ok: true, audioDataUri: data.audioDataUri };
+        return { ok: true, audioDataUri: data.audioDataUri, usedModel: data.usedModel };
       }
       return { ok: false, error: data?.error || '语音合成失败' };
     } catch (err) {
@@ -1423,6 +1646,7 @@ function stopTtsPlayback(closeBar = false): void {
   if (ttsAudioEl) {
     ttsAudioEl.onended = null;
     ttsAudioEl.onerror = null;
+    ttsAudioEl.ontimeupdate = null;
     ttsAudioEl.pause();
     ttsAudioEl.removeAttribute('src');
   }
@@ -1460,7 +1684,7 @@ async function playTtsSegment(segIndex: number): Promise<void> {
   state.ttsSegIndex = clamped;
   state.ttsStatus = 'synthesizing';
   state.ttsError = '';
-  highlightAndFollowSegment(clamped);
+  const pageSpan = highlightAndFollowSegment(clamped);
   renderTtsBar();
   updateReaderChrome();
 
@@ -1474,20 +1698,52 @@ async function playTtsSegment(segIndex: number): Promise<void> {
     showToast(state.ttsError);
     return;
   }
+  if (result.usedModel) {
+    state.ttsActiveModel = result.usedModel;
+  }
+
+  // Re-evaluate span right before playing in case layout/resize updated while synthesizing
+  const activeSeg = ttsSegments[clamped];
+  const liveSpan =
+    state.prefs.viewMode === 'paginated' && activeSeg
+      ? computeSegmentPageSpan(activeSeg)
+      : pageSpan;
+  if (state.prefs.viewMode === 'paginated' && liveSpan.startPage !== state.pageIndex) {
+    state.pageIndex = liveSpan.startPage;
+    applyPageTransform(true);
+  }
 
   const audio = ensureAudioElement();
   audio.onended = null;
   audio.onerror = null;
+  audio.ontimeupdate = null;
   audio.pause();
   audio.src = result.audioDataUri;
   audio.playbackRate = state.ttsConfig.playbackRate || 1.0;
 
-  // Prefetch next 2 segments in background so paragraph transitions have zero gap
+  // If this single sentence spans across a page break (bottom of Page N -> top of Page N+1),
+  // automatically turn to Page N+1 as soon as playback passes the portion on Page N!
+  let flippedCrossPage = false;
+  if (liveSpan.endPage > liveSpan.startPage) {
+    audio.ontimeupdate = () => {
+      if (myToken !== ttsRunToken || flippedCrossPage) return;
+      if (state.prefs.viewMode !== 'paginated') return;
+      const dur = audio.duration;
+      if (!Number.isFinite(dur) || dur <= 0) return;
+      const progress = audio.currentTime / dur;
+      if (progress >= Math.max(0.06, liveSpan.firstPageRatio - 0.03)) {
+        flippedCrossPage = true;
+        if (state.pageIndex === liveSpan.startPage) {
+          state.pageIndex = liveSpan.endPage;
+          applyPageTransform(true);
+        }
+      }
+    };
+  }
+
+  // Prefetch only 1 segment ahead to conserve per-day API request quota while staying gapless
   if (clamped + 1 < ttsSegments.length) {
     void fetchSegmentAudioUri(clamped + 1);
-  }
-  if (clamped + 2 < ttsSegments.length) {
-    void fetchSegmentAudioUri(clamped + 2);
   }
 
   audio.onended = () => {
@@ -1605,14 +1861,17 @@ function renderTtsBar(): void {
   const totalSegs = Math.max(1, ttsSegments.length);
   const curSeg = Math.min(totalSegs, state.ttsSegIndex + 1);
   const voiceObj = TTS_VOICES.find((v) => v.id === state.ttsConfig.voice);
+  const effectiveModel = state.ttsActiveModel || state.ttsConfig.model;
   const modelShort =
-    state.ttsConfig.model === 'gemini-2.5-pro-preview-tts'
+    effectiveModel === 'gemini-2.5-pro-preview-tts'
       ? 'Ultra Pro'
-      : state.ttsConfig.model === 'gemini-3.8-flash-tts'
+      : effectiveModel === 'gemini-3.8-flash-tts'
         ? '3.8 Flash'
-        : state.ttsConfig.model === 'cloud-chirp3-hd'
-          ? 'Chirp3 HD'
-          : 'Flash TTS';
+        : effectiveModel === 'gemini-3.8-flash-lite-tts'
+          ? '3.8 Lite'
+          : effectiveModel === 'cloud-chirp3-hd'
+            ? 'Chirp3 HD'
+            : '2.5 Flash';
 
   let statusTitle = `第 ${curSeg} / ${totalSegs} 段 · ${voiceObj?.label || state.ttsConfig.voice}`;
   let statusSub = `${modelShort}`;
@@ -2783,9 +3042,17 @@ document.addEventListener('keydown', (ev) => {
 document.addEventListener('dblclick', (ev) => {
   if (state.view !== 'reader' || !state.ttsOpen) return;
   const target = ev.target as HTMLElement | null;
-  const segEl = target?.closest<HTMLElement>('#reader-article [data-tts-seg]');
-  if (!segEl) return;
-  const idx = Number.parseInt(segEl.getAttribute('data-tts-seg') || '-1', 10);
+  if (!target?.closest('#reader-article')) return;
+
+  const docAny = document as unknown as {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  const caretRange = docAny.caretRangeFromPoint?.(ev.clientX, ev.clientY) ?? null;
+  let idx = caretRange ? findSegmentIndexForRange(caretRange) : -1;
+  if (idx < 0) {
+    const segEl = target.closest<HTMLElement>('#reader-article [data-tts-seg]');
+    idx = segEl ? Number.parseInt(segEl.getAttribute('data-tts-seg') || '-1', 10) : -1;
+  }
   if (idx >= 0) {
     window.getSelection()?.removeAllRanges();
     void playTtsSegment(idx);
@@ -2813,13 +3080,18 @@ document.addEventListener('mouseup', () => {
       }
       return;
     }
-    const anchorEl =
-      sel.anchorNode instanceof HTMLElement
-        ? sel.anchorNode
-        : sel.anchorNode?.parentElement ?? null;
-    const segAttr = anchorEl?.closest('[data-tts-seg]')?.getAttribute('data-tts-seg');
-    state.selectionSegIndex = segAttr !== null && segAttr !== undefined ? Number.parseInt(segAttr, 10) : -1;
-    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    const selRange = sel.getRangeAt(0);
+    let segIdx = findSegmentIndexForRange(selRange);
+    if (segIdx < 0) {
+      const anchorEl =
+        sel.anchorNode instanceof HTMLElement
+          ? sel.anchorNode
+          : sel.anchorNode?.parentElement ?? null;
+      const segAttr = anchorEl?.closest('[data-tts-seg]')?.getAttribute('data-tts-seg');
+      segIdx = segAttr !== null && segAttr !== undefined ? Number.parseInt(segAttr, 10) : -1;
+    }
+    state.selectionSegIndex = segIdx;
+    const rect = selRange.getBoundingClientRect();
     state.selectionText = text;
     state.selectionX = rect.left + rect.width / 2;
     state.selectionY = rect.top;
