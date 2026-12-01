@@ -16,7 +16,8 @@ Connect your local macOS **Apple Books** library directly to **Google Antigravit
   - **Bookshelf Grid**: Cover thumbnails (or generated spine covers), search by title/author, "Continue Reading" card, and reading progress indicators.
   - **Nested TOC & Bookmarks**: Supports EPUB 2 NCX and EPUB 3 Nav nested tables of contents, chapter filtering, bookmarks, and text-selection excerpts.
   - **Full-Text Search**: Search across all chapters of a book with contextual snippets and in-chapter keyword highlighting.
-  - **Typography & Paper Themes (`Aa`)**: Customize font size, line height, font family (Serif / Sans / System), 4 themes (Auto / Light / Warm Paper / Night), and **Scroll** or **Paginated** (`←` / `→` keyboard navigation) reading modes.
+  - **Typography & Paper Themes (`Aa`)**: Customize font size, line height, 12 macOS font presets + custom local font input, 4 themes (Auto / Light / Warm Paper / Night), and **Scroll** or **Paginated** (`←` / `→` keyboard navigation) reading modes.
+  - **Audiobook Mode (`🎧` Google AI TTS)**: Listen to books with **Google AI Ultra / Gemini Studio TTS** (`gemini-2.5-pro-preview-tts`, `gemini-2.5-flash-preview-tts`, `gemini-3.8-flash-tts`, or Google Cloud `Chirp 3 HD`), featuring 8 bilingual Studio voices, paragraph-level synchronized highlighting, gapless next-paragraph prefetching, auto-advance across chapters, playback speed (`0.8x`–`2.0x`), sleep timer, and local disk audio caching.
   - **Inline Images & Lightbox**: Renders embedded EPUB illustrations with click-to-zoom lightbox support.
   - **Persistent State**: Eagerly saves reading progress (chapter + scroll/page ratio), bookmarks, and preferences under `${PLUGIN_DATA}`.
 - **AI Companion Integration**:
@@ -81,8 +82,22 @@ cp -R ./agy-plugins/mac-books /path/to/your-workspace/.agents/plugins/mac-books
 
 ### Read with AI
 - Select any sentence or paragraph in the reader and click:
+  - **`🎧 朗读` (Listen)**: Starts audiobook narration right from the selected paragraph.
   - **`📌 引用到对话` (Quote to Chat)**: Attaches the passage to your next chat prompt.
   - **`✨ 问 AI` (Ask AI)**: Sends the passage with book and chapter context directly to the current conversation.
+  - **`🔖 摘录` (Save Excerpt)**: Saves the highlighted quote to your book's bookmarks & excerpts drawer.
+
+### Audiobook Mode (`🎧` Google AI TTS)
+1. **Configure API Key**:
+   - Click the **`🎧`** headphones icon in the reader top bar (if `GEMINI_API_KEY` or `GOOGLE_API_KEY` is already set in your environment, it is detected automatically).
+   - Otherwise, click **获取 Key (Get Key)** in the TTS settings popover to create an API key in [Google AI Studio](https://aistudio.google.com/apikey) (supports billing accounts backed by **Google AI Ultra** / Google Cloud credits), paste it, and click **保存 (Save)**. Your key is stored locally at `${PLUGIN_DATA}/tts_config.json` (`0600` permissions) and never sent into agent conversations.
+2. **Start & Control Playback**:
+   - Click **`🎧`** to begin narrating from the paragraph currently visible on screen.
+   - While the player bar is open, **double-click any paragraph** to jump narration directly to it, or press **`Space`** to play/pause.
+   - Use the player bar to skip segments (`⏮` / `⏭`), cycle playback speed (`0.8x` / `1.0x` / `1.25x` / `1.5x` / `2.0x`), set a sleep timer (`15m` / `30m` / `End of chapter`), or switch models (`gemini-3.8-flash-tts` recommended default, `gemini-2.5-pro-preview-tts`, `gemini-2.5-flash-preview-tts`, `cloud-chirp3-hd`), Studio voices (`Kore`, `Charon`, `Aoede`, `Puck`, `Leda`, `Orus`, `Zephyr`, `Fenrir`), and optional style prompts.
+
+### Typography & Reading Modes (`Aa`)
+- Click **`Aa`** in the reader top bar to adjust font size, line spacing, 12 native macOS CJK/Latin font presets (or enter any custom locally installed font family such as `LXGW WenKai`), paper theme (`Auto` / `Light` / `Warm Paper` / `Night`), and layout (`Scroll` vs. `Paginated` with `←` / `→` arrow keys).
 
 ---
 
@@ -100,7 +115,7 @@ The MCP server (`mac-books_books`) exposes these model-facing tools (plus `app_*
 
 ## Privacy & Local Execution
 
-- **100% Local**: Runs as a local `stdio` MCP server (`node dist/server.mjs`) with zero external network requests.
+- **Local-First**: Runs as a local `stdio` MCP server (`node dist/server.mjs`). Reading books makes zero external network requests; only when you actively enable **Audiobook Mode (`🎧`)** does the server call Google's official TTS endpoint using your configured API key (stored locally with `0600` permissions in `${PLUGIN_DATA}/tts_config.json`).
 - **Strict CSP**: The bundled UI (`dist/ui.html`) is a single self-contained HTML file with no external scripts or network calls (`default-src 'none'`).
 - **Local Persistence**: Reading progress, bookmarks, custom directory paths, and typography preferences are stored locally in Antigravity's `${PLUGIN_DATA}` directory (`reader_state.json`).
 

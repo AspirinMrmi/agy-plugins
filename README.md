@@ -12,7 +12,7 @@ Each top-level subdirectory is a self-contained, ready-to-use Antigravity plugin
 
 | Plugin | Components | Platform | Description | Docs |
 | --- | --- | --- | --- | --- |
-| [`mac-books`](mac-books/) | MCP App (Side Panel + Global Sidebar), Skill | macOS | Connect to your macOS **Apple Books** library and read EPUB/PDF books inside Antigravity's side panel with multi-level TOC, full-text search, bookmarks, reading progress, and one-click AI quote Q&A. | [English](mac-books/README.md) / [中文](mac-books/README.zh-CN.md) |
+| [`mac-books`](mac-books/) | MCP App (Side Panel + Global Sidebar), Skill | macOS | Connect to your macOS **Apple Books** library and read or listen to EPUB/PDF books inside Antigravity's side panel with **Google AI TTS audiobook mode**, multi-level TOC, full-text search, bookmarks, and AI quote Q&A. | [English](mac-books/README.md) / [中文](mac-books/README.zh-CN.md) |
 
 ---
 

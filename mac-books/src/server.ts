@@ -16,6 +16,12 @@ import {
   searchInBook,
   triggerIcloudDownload,
 } from './epub.js';
+import {
+  clearTtsAudioCache,
+  getTtsPublicConfig,
+  saveTtsConfig,
+  synthesizeSpeechSegment,
+} from './tts.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -183,6 +189,7 @@ function buildLibraryPayload(state: PersistedState, extra?: { initialBookId?: st
     books: enrichedBooks,
     lastBookId: state.lastBookId ?? null,
     prefs: state.prefs,
+    ttsConfig: getTtsPublicConfig(DATA_DIR),
     customDirs: state.customDirs,
     scannedSources,
     initialBookId: extra?.initialBookId ?? null,
@@ -853,6 +860,87 @@ server.registerTool(
     return {
       content: [{ type: 'text', text: result.message }],
       structuredContent: result,
+    };
+  },
+);
+
+server.registerTool(
+  'app_tts_get_config',
+  {
+    title: 'Get TTS Audiobook Configuration',
+    description: 'Return masked TTS configuration, active voice/model, and cached audio count.',
+    inputSchema: z.object({}),
+    _meta: APP_ONLY_META,
+  },
+  async () => {
+    const ttsConfig = getTtsPublicConfig(DATA_DIR);
+    return {
+      content: [{ type: 'text', text: 'Loaded TTS config.' }],
+      structuredContent: { ttsConfig },
+    };
+  },
+);
+
+server.registerTool(
+  'app_tts_save_config',
+  {
+    title: 'Save TTS Audiobook Configuration',
+    description: 'Save Google AI / Gemini API key, TTS model, voice, playback rate, or style prompt.',
+    inputSchema: z.object({
+      apiKey: z.string().max(256).optional(),
+      clearApiKey: z.boolean().optional(),
+      model: z.string().max(80).optional(),
+      voice: z.string().max(40).optional(),
+      playbackRate: z.number().min(0.5).max(2.5).optional(),
+      stylePrompt: z.string().max(200).optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (patch) => {
+    const ttsConfig = saveTtsConfig(DATA_DIR, patch);
+    return {
+      content: [{ type: 'text', text: 'Saved TTS config.' }],
+      structuredContent: { ttsConfig },
+    };
+  },
+);
+
+server.registerTool(
+  'app_tts_synthesize',
+  {
+    title: 'Synthesize Audiobook Segment via Google AI TTS',
+    description: 'Synthesize a paragraph/segment using Gemini TTS or Google Cloud Chirp 3 HD with local disk caching.',
+    inputSchema: z.object({
+      text: z.string().min(1).max(2400),
+      model: z.string().max(80).optional(),
+      voice: z.string().max(40).optional(),
+      stylePrompt: z.string().max(200).optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (req) => {
+    const res = await synthesizeSpeechSegment(DATA_DIR, req);
+    return {
+      content: [{ type: 'text', text: res.ok ? 'Synthesized audio.' : `TTS error: ${res.error}` }],
+      structuredContent: res,
+    };
+  },
+);
+
+server.registerTool(
+  'app_tts_clear_cache',
+  {
+    title: 'Clear Local TTS Audio Cache',
+    description: 'Delete cached TTS audio segments from plugin data directory.',
+    inputSchema: z.object({}),
+    _meta: APP_ONLY_META,
+  },
+  async () => {
+    const { removed } = clearTtsAudioCache(DATA_DIR);
+    const ttsConfig = getTtsPublicConfig(DATA_DIR);
+    return {
+      content: [{ type: 'text', text: `Cleared ${removed} cached audio files.` }],
+      structuredContent: { removed, ttsConfig },
     };
   },
 );

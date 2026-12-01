@@ -128,16 +128,70 @@ interface ScannedSource {
   bookCount: number;
 }
 
+interface TtsPublicConfig {
+  hasApiKey: boolean;
+  apiKeySource: 'stored' | 'env' | 'none';
+  maskedApiKey: string;
+  model: string;
+  voice: string;
+  playbackRate: number;
+  stylePrompt: string;
+  cachedCount: number;
+}
+
+interface TtsSegment {
+  index: number;
+  text: string;
+  elements: HTMLElement[];
+}
+
 interface LibraryPayload {
   books?: BookItem[];
   lastBookId?: string | null;
   prefs?: ReaderPrefs;
+  ttsConfig?: TtsPublicConfig;
   customDirs?: string[];
   scannedSources?: ScannedSource[];
   initialBookId?: string | null;
   initialChapterIndex?: number | null;
   initialView?: 'shelf' | 'reader';
 }
+
+const TTS_MODELS: { id: string; label: string; desc: string }[] = [
+  {
+    id: 'gemini-3.8-flash-tts',
+    label: 'Google AI Ultra · Gemini 3.8 Flash TTS（推荐）',
+    desc: '新一代多语种高保真语音，响应最快、音质自然',
+  },
+  {
+    id: 'gemini-2.5-pro-preview-tts',
+    label: 'Google AI Ultra · Gemini Pro Studio TTS',
+    desc: '高表现力戏剧旁白模型（合成耗时较长）',
+  },
+  {
+    id: 'gemini-2.5-flash-preview-tts',
+    label: 'Google AI · Gemini 2.5 Flash TTS',
+    desc: '经典轻量快速语音合成模型',
+  },
+  {
+    id: 'cloud-chirp3-hd',
+    label: 'Google Cloud · Chirp 3 HD',
+    desc: '使用 Google Cloud Text-to-Speech API',
+  },
+];
+
+const TTS_VOICES: { id: string; label: string; desc: string }[] = [
+  { id: 'Kore', label: 'Kore', desc: '清澈温润 · 女声推荐' },
+  { id: 'Charon', label: 'Charon', desc: '沉稳深邃 · 男声推荐' },
+  { id: 'Aoede', label: 'Aoede', desc: '知性柔和 · 女声叙事' },
+  { id: 'Puck', label: 'Puck', desc: '生动明快 · 男声小说' },
+  { id: 'Leda', label: 'Leda', desc: '轻盈自然 · 女声' },
+  { id: 'Orus', label: 'Orus', desc: '浑厚磁性 · 男声' },
+  { id: 'Zephyr', label: 'Zephyr', desc: '明亮舒展 · 中性' },
+  { id: 'Fenrir', label: 'Fenrir', desc: '低沉有力 · 男声' },
+];
+
+const TTS_RATES = [0.8, 1.0, 1.25, 1.5, 2.0];
 
 // Strip inline hardcoded colors/font-sizes from messy EPUB XHTML so reader themes & font controls always win
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
@@ -196,6 +250,12 @@ const ICON_BOOKMARK = `<svg width="14" height="14" viewBox="0 0 24 24" fill="non
 const ICON_BOOKMARK_FILL = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`;
 const ICON_TRASH = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
 const ICON_EXTERNAL = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" x2="21" y1="14" y2="3"/></svg>`;
+const ICON_HEADPHONES = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></svg>`;
+const ICON_PLAY = `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
+const ICON_PAUSE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`;
+const ICON_SKIP_PREV = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></svg>`;
+const ICON_SKIP_NEXT = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg>`;
+const ICON_SLIDERS = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>`;
 
 const app = new App({ name: 'Mac Books', version: '0.1.0' }, {}, { autoResize: false });
 
@@ -236,7 +296,7 @@ const state = {
   totalPages: 1,
 
   // Overlays inside reader
-  overlay: null as null | 'toc' | 'search' | 'prefs',
+  overlay: null as null | 'toc' | 'search' | 'prefs' | 'tts-settings',
   tocTab: 'toc' as 'toc' | 'bookmarks',
   tocFilter: '',
   bookSearchQuery: '',
@@ -244,8 +304,27 @@ const state = {
   bookSearchMatches: [] as SearchMatch[],
   highlightKeyword: '',
 
+  // Audiobook (TTS) state
+  ttsConfig: {
+    hasApiKey: false,
+    apiKeySource: 'none',
+    maskedApiKey: '',
+    model: 'gemini-3.8-flash-tts',
+    voice: 'Kore',
+    playbackRate: 1.0,
+    stylePrompt: '',
+    cachedCount: 0,
+  } as TtsPublicConfig,
+  ttsOpen: false,
+  ttsStatus: 'idle' as 'idle' | 'synthesizing' | 'playing' | 'paused' | 'error',
+  ttsError: '',
+  ttsSegIndex: 0,
+  ttsSleepMode: 'off' as 'off' | '15m' | '30m' | 'chapter',
+  ttsSleepUntilMs: 0,
+
   // Selection toolbar
   selectionText: '',
+  selectionSegIndex: -1,
   selectionX: 0,
   selectionY: 0,
 
@@ -257,6 +336,13 @@ let toastTimer: number | null = null;
 let saveProgressTimer: number | null = null;
 let coverFetchInFlight = false;
 let isRestoringPosition = false;
+
+// TTS runtime objects
+let ttsSegments: TtsSegment[] = [];
+let ttsAudioEl: HTMLAudioElement | null = null;
+let ttsRunToken = 0;
+const ttsMemCache = new Map<string, string>();
+const ttsInFlightPromises = new Map<string, Promise<{ ok: boolean; audioDataUri?: string; error?: string }>>();
 
 function showToast(msg: string): void {
   let el = document.getElementById('mb-toast');
@@ -362,6 +448,9 @@ function applyLibraryPayload(payload: LibraryPayload | undefined, allowAutoOpen 
     state.prefs = { ...state.prefs, ...payload.prefs };
     applyPrefsToCss();
   }
+  if (payload.ttsConfig) {
+    state.ttsConfig = { ...state.ttsConfig, ...payload.ttsConfig };
+  }
   if (Array.isArray(payload.customDirs)) state.customDirs = payload.customDirs;
   if (Array.isArray(payload.scannedSources)) state.scannedSources = payload.scannedSources;
   state.loadingLibrary = false;
@@ -434,6 +523,7 @@ async function openBook(bookId: string, spineIndex?: number, anchor?: string): P
     return;
   }
 
+  stopTtsPlayback(true);
   if (saveProgressTimer !== null) {
     window.clearTimeout(saveProgressTimer);
     saveProgressTimer = null;
@@ -498,11 +588,27 @@ async function openBook(bookId: string, spineIndex?: number, anchor?: string): P
 
 async function loadChapter(
   spineIndex: number,
-  opts?: { anchor?: string; jumpToEndPage?: boolean; highlight?: string; targetRatio?: number },
+  opts?: {
+    anchor?: string;
+    jumpToEndPage?: boolean;
+    highlight?: string;
+    targetRatio?: number;
+    autoPlayTts?: boolean;
+  },
 ): Promise<void> {
   if (!state.activeBook || state.loadingChapter) return;
   const total = state.chapter?.totalSpine ?? state.activeBook.chapterCount;
   if (spineIndex < 0 || (total > 0 && spineIndex >= total)) return;
+
+  if (!opts?.autoPlayTts) {
+    stopTtsPlayback(false);
+  } else {
+    ttsRunToken++;
+    if (ttsAudioEl) {
+      ttsAudioEl.pause();
+      ttsAudioEl.removeAttribute('src');
+    }
+  }
 
   if (saveProgressTimer !== null) {
     window.clearTimeout(saveProgressTimer);
@@ -548,6 +654,12 @@ async function loadChapter(
     }
     updateReaderChrome();
     restorePositionAfterChapterLoad(opts?.anchor, opts?.jumpToEndPage);
+
+    if (opts?.autoPlayTts && state.ttsOpen) {
+      requestAnimationFrame(() => {
+        void playTtsSegment(0);
+      });
+    }
   } catch (err) {
     state.loadingChapter = false;
     showToast(`章节读取失败：${err instanceof Error ? err.message : String(err)}`);
@@ -1047,6 +1159,528 @@ function renderChapterIntoDom(): void {
       : '';
 
   article.innerHTML = `${sanitized}${endNav}`;
+  buildTtsSegmentsFromDom();
+}
+
+// ============================================================================
+// Audiobook (TTS) Engine: Segmenting, Prefetching, Synchronized Highlighting
+// ============================================================================
+
+function splitLongParagraphText(text: string, maxLen = 120): string[] {
+  if (text.length <= maxLen) return [text];
+  const sentences = text.split(/(?<=[。！？.!?；;：\n])\s*/);
+  const chunks: string[] = [];
+  let cur = '';
+  for (const s of sentences) {
+    if (!s) continue;
+    if (cur.length + s.length <= maxLen) {
+      cur += s;
+    } else {
+      if (cur.trim()) chunks.push(cur.trim());
+      if (s.length <= maxLen) {
+        cur = s;
+      } else {
+        // Split extra-long single sentence on commas as well
+        const clauses = s.split(/(?<=[，,、])\s*/);
+        let sub = '';
+        for (const c of clauses) {
+          if (sub.length + c.length <= maxLen) {
+            sub += c;
+          } else {
+            if (sub.trim()) chunks.push(sub.trim());
+            if (c.length <= maxLen) {
+              sub = c;
+            } else {
+              for (let i = 0; i < c.length; i += maxLen) {
+                chunks.push(c.slice(i, i + maxLen));
+              }
+              sub = '';
+            }
+          }
+        }
+        cur = sub;
+      }
+    }
+  }
+  if (cur.trim()) chunks.push(cur.trim());
+  return chunks.length > 0 ? chunks : [text.slice(0, maxLen)];
+}
+
+function buildTtsSegmentsFromDom(): void {
+  ttsSegments = [];
+  const article = document.getElementById('reader-article');
+  if (!article) return;
+
+  const selector = 'h1, h2, h3, h4, h5, h6, p, li, blockquote, div';
+  const candidates = Array.from(article.querySelectorAll<HTMLElement>(selector));
+  const leafBlocks: HTMLElement[] = [];
+
+  for (const el of candidates) {
+    if (el.closest('.chapter-end-nav')) continue;
+    // Only pick leaf block elements so parent wrappers don't duplicate child paragraphs
+    if (el.querySelector(selector)) continue;
+    const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (txt.length > 0) {
+      leafBlocks.push(el);
+    }
+  }
+
+  if (leafBlocks.length === 0) {
+    const fallbackTxt = (article.textContent || '').replace(/\s+/g, ' ').trim();
+    if (fallbackTxt) {
+      for (const part of splitLongParagraphText(fallbackTxt, 115)) {
+        ttsSegments.push({ index: ttsSegments.length, text: part, elements: [article] });
+      }
+    }
+    return;
+  }
+
+  let accText = '';
+  let accEls: HTMLElement[] = [];
+  const TARGET_GROUP_LEN = 115;
+
+  const flushGroup = () => {
+    if (!accText.trim() || accEls.length === 0) {
+      accText = '';
+      accEls = [];
+      return;
+    }
+    const idx = ttsSegments.length;
+    for (const el of accEls) {
+      if (!el.hasAttribute('data-tts-seg')) {
+        el.setAttribute('data-tts-seg', String(idx));
+      }
+    }
+    ttsSegments.push({
+      index: idx,
+      text: accText.trim(),
+      elements: [...accEls],
+    });
+    accText = '';
+    accEls = [];
+  };
+
+  for (const block of leafBlocks) {
+    const txt = (block.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!txt) continue;
+
+    if (txt.length > 130) {
+      flushGroup();
+      const parts = splitLongParagraphText(txt, 115);
+      parts.forEach((part, pIdx) => {
+        const idx = ttsSegments.length;
+        if (pIdx === 0) block.setAttribute('data-tts-seg', String(idx));
+        ttsSegments.push({ index: idx, text: part, elements: [block] });
+      });
+      continue;
+    }
+
+    if (accText && accText.length + txt.length > TARGET_GROUP_LEN) {
+      flushGroup();
+    }
+    accText = accText ? `${accText} ${txt}` : txt;
+    accEls.push(block);
+
+    if (accText.length >= 75) {
+      flushGroup();
+    }
+  }
+  flushGroup();
+}
+
+function clearTtsHighlight(): void {
+  document
+    .querySelectorAll('#reader-article .tts-active-block')
+    .forEach((el) => el.classList.remove('tts-active-block'));
+}
+
+function highlightAndFollowSegment(segIndex: number): void {
+  clearTtsHighlight();
+  const seg = ttsSegments[segIndex];
+  if (!seg || seg.elements.length === 0) return;
+
+  for (const el of seg.elements) {
+    el.classList.add('tts-active-block');
+  }
+
+  const firstEl = seg.elements[0];
+  const viewport = document.getElementById('reader-viewport');
+  if (!viewport || !firstEl) return;
+
+  if (state.prefs.viewMode === 'paginated') {
+    const vw = Math.max(1, viewport.clientWidth);
+    const targetPage = Math.min(
+      state.totalPages - 1,
+      Math.max(0, Math.floor(firstEl.offsetLeft / vw)),
+    );
+    if (targetPage !== state.pageIndex) {
+      state.pageIndex = targetPage;
+      applyPageTransform(true);
+    }
+  } else {
+    const vpRect = viewport.getBoundingClientRect();
+    const elRect = firstEl.getBoundingClientRect();
+    if (elRect.top < vpRect.top + 28 || elRect.bottom > vpRect.bottom - 36) {
+      firstEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+}
+
+function findVisibleSegmentIndex(): number {
+  if (ttsSegments.length === 0) return 0;
+  const viewport = document.getElementById('reader-viewport');
+  if (!viewport) return 0;
+
+  if (state.prefs.viewMode === 'paginated') {
+    const vw = Math.max(1, viewport.clientWidth);
+    const found = ttsSegments.find((s) => {
+      const el = s.elements[0];
+      return el && Math.floor(el.offsetLeft / vw) >= state.pageIndex;
+    });
+    return found ? found.index : 0;
+  }
+
+  const vpRect = viewport.getBoundingClientRect();
+  const found = ttsSegments.find((s) => {
+    const el = s.elements[0];
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.bottom > vpRect.top + 24;
+  });
+  return found ? found.index : 0;
+}
+
+function makeMemCacheKey(text: string): string {
+  const c = state.ttsConfig;
+  return `${c.model}|${c.voice}|${c.stylePrompt}|${text}`;
+}
+
+async function fetchSegmentAudioUri(
+  segIndex: number,
+): Promise<{ ok: boolean; audioDataUri?: string; error?: string }> {
+  const seg = ttsSegments[segIndex];
+  if (!seg) return { ok: false, error: '无效的朗读段落' };
+
+  const key = makeMemCacheKey(seg.text);
+  const memHit = ttsMemCache.get(key);
+  if (memHit) return { ok: true, audioDataUri: memHit };
+
+  const existingPromise = ttsInFlightPromises.get(key);
+  if (existingPromise) return existingPromise;
+
+  const promise = (async () => {
+    try {
+      const res = await app.callServerTool(
+        {
+          name: 'app_tts_synthesize',
+          arguments: {
+            text: seg.text,
+            model: state.ttsConfig.model,
+            voice: state.ttsConfig.voice,
+            stylePrompt: state.ttsConfig.stylePrompt,
+          },
+        },
+        { timeout: 95000 },
+      );
+      const data = res.structuredContent as {
+        ok?: boolean;
+        audioDataUri?: string;
+        error?: string;
+      };
+      if (data?.ok && data.audioDataUri) {
+        if (ttsMemCache.size >= 18) {
+          const firstKey = ttsMemCache.keys().next().value;
+          if (firstKey) ttsMemCache.delete(firstKey);
+        }
+        ttsMemCache.set(key, data.audioDataUri);
+        return { ok: true, audioDataUri: data.audioDataUri };
+      }
+      return { ok: false, error: data?.error || '语音合成失败' };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      ttsInFlightPromises.delete(key);
+    }
+  })();
+
+  ttsInFlightPromises.set(key, promise);
+  return promise;
+}
+
+function ensureAudioElement(): HTMLAudioElement {
+  if (!ttsAudioEl) {
+    ttsAudioEl = new Audio();
+    ttsAudioEl.preload = 'auto';
+  }
+  return ttsAudioEl;
+}
+
+function stopTtsPlayback(closeBar = false): void {
+  ttsRunToken++;
+  if (ttsAudioEl) {
+    ttsAudioEl.onended = null;
+    ttsAudioEl.onerror = null;
+    ttsAudioEl.pause();
+    ttsAudioEl.removeAttribute('src');
+  }
+  clearTtsHighlight();
+  state.ttsStatus = 'idle';
+  state.ttsError = '';
+  if (closeBar) {
+    state.ttsOpen = false;
+  }
+  renderTtsBar();
+  updateReaderChrome();
+}
+
+async function playTtsSegment(segIndex: number): Promise<void> {
+  if (ttsSegments.length === 0) {
+    buildTtsSegmentsFromDom();
+  }
+  if (ttsSegments.length === 0) {
+    showToast('当前章节没有可朗读的正文内容');
+    return;
+  }
+  if (!state.ttsConfig.hasApiKey) {
+    state.ttsOpen = true;
+    state.overlay = 'tts-settings';
+    renderTtsBar();
+    renderReaderOverlay();
+    updateReaderChrome();
+    showToast('请先配置 Google AI / Gemini API Key 开启听书');
+    return;
+  }
+
+  const clamped = Math.min(ttsSegments.length - 1, Math.max(0, segIndex));
+  const myToken = ++ttsRunToken;
+  state.ttsOpen = true;
+  state.ttsSegIndex = clamped;
+  state.ttsStatus = 'synthesizing';
+  state.ttsError = '';
+  highlightAndFollowSegment(clamped);
+  renderTtsBar();
+  updateReaderChrome();
+
+  const result = await fetchSegmentAudioUri(clamped);
+  if (myToken !== ttsRunToken) return;
+
+  if (!result.ok || !result.audioDataUri) {
+    state.ttsStatus = 'error';
+    state.ttsError = result.error || '合成失败';
+    renderTtsBar();
+    showToast(state.ttsError);
+    return;
+  }
+
+  const audio = ensureAudioElement();
+  audio.onended = null;
+  audio.onerror = null;
+  audio.pause();
+  audio.src = result.audioDataUri;
+  audio.playbackRate = state.ttsConfig.playbackRate || 1.0;
+
+  // Prefetch next 2 segments in background so paragraph transitions have zero gap
+  if (clamped + 1 < ttsSegments.length) {
+    void fetchSegmentAudioUri(clamped + 1);
+  }
+  if (clamped + 2 < ttsSegments.length) {
+    void fetchSegmentAudioUri(clamped + 2);
+  }
+
+  audio.onended = () => {
+    if (myToken !== ttsRunToken) return;
+
+    // Check sleep timer
+    if (state.ttsSleepUntilMs > 0 && Date.now() >= state.ttsSleepUntilMs) {
+      state.ttsSleepMode = 'off';
+      state.ttsSleepUntilMs = 0;
+      stopTtsPlayback(false);
+      showToast('已到达听书定时关闭时间');
+      return;
+    }
+
+    if (clamped + 1 < ttsSegments.length) {
+      void playTtsSegment(clamped + 1);
+      return;
+    }
+
+    if (state.ttsSleepMode === 'chapter') {
+      state.ttsSleepMode = 'off';
+      stopTtsPlayback(false);
+      showToast('本章朗读完毕（定时已停止）');
+      return;
+    }
+
+    if (state.chapter && state.chapter.spineIndex + 1 < state.chapter.totalSpine) {
+      void loadChapter(state.chapter.spineIndex + 1, { autoPlayTts: true });
+    } else {
+      stopTtsPlayback(false);
+      showToast('全书已朗读完毕');
+    }
+  };
+
+  audio.onerror = () => {
+    if (myToken !== ttsRunToken) return;
+    state.ttsStatus = 'error';
+    state.ttsError = '音频解码播放失败';
+    renderTtsBar();
+  };
+
+  try {
+    await audio.play();
+    if (myToken !== ttsRunToken) return;
+    state.ttsStatus = 'playing';
+    renderTtsBar();
+    updateReaderChrome();
+  } catch (err) {
+    if (myToken !== ttsRunToken) return;
+    state.ttsStatus = 'error';
+    state.ttsError = `播放受阻：${err instanceof Error ? err.message : String(err)}`;
+    renderTtsBar();
+  }
+}
+
+function toggleTtsPlayPause(): void {
+  if (state.ttsStatus === 'playing' && ttsAudioEl) {
+    ttsAudioEl.pause();
+    state.ttsStatus = 'paused';
+    renderTtsBar();
+    updateReaderChrome();
+    return;
+  }
+  if (state.ttsStatus === 'paused' && ttsAudioEl && ttsAudioEl.src) {
+    void ttsAudioEl.play();
+    state.ttsStatus = 'playing';
+    renderTtsBar();
+    updateReaderChrome();
+    return;
+  }
+  if (state.ttsStatus === 'synthesizing') return;
+
+  const startIdx =
+    state.ttsStatus === 'error' ? state.ttsSegIndex : findVisibleSegmentIndex();
+  void playTtsSegment(startIdx);
+}
+
+async function saveTtsSettingsPatch(patch: {
+  apiKey?: string;
+  clearApiKey?: boolean;
+  model?: string;
+  voice?: string;
+  playbackRate?: number;
+  stylePrompt?: string;
+}): Promise<void> {
+  try {
+    const res = await app.callServerTool({
+      name: 'app_tts_save_config',
+      arguments: patch,
+    });
+    const cfg = (res.structuredContent as { ttsConfig?: TtsPublicConfig } | undefined)?.ttsConfig;
+    if (cfg) {
+      state.ttsConfig = cfg;
+    }
+    if (patch.playbackRate && ttsAudioEl) {
+      ttsAudioEl.playbackRate = state.ttsConfig.playbackRate;
+    }
+    renderTtsBar();
+    if (state.overlay === 'tts-settings') {
+      renderReaderOverlay();
+    }
+  } catch (err) {
+    showToast(`保存听书设置失败：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function renderTtsBar(): void {
+  const slot = document.getElementById('reader-tts-slot');
+  if (!slot) return;
+  if (!state.ttsOpen) {
+    slot.innerHTML = '';
+    return;
+  }
+
+  const totalSegs = Math.max(1, ttsSegments.length);
+  const curSeg = Math.min(totalSegs, state.ttsSegIndex + 1);
+  const voiceObj = TTS_VOICES.find((v) => v.id === state.ttsConfig.voice);
+  const modelShort =
+    state.ttsConfig.model === 'gemini-2.5-pro-preview-tts'
+      ? 'Ultra Pro'
+      : state.ttsConfig.model === 'gemini-3.8-flash-tts'
+        ? '3.8 Flash'
+        : state.ttsConfig.model === 'cloud-chirp3-hd'
+          ? 'Chirp3 HD'
+          : 'Flash TTS';
+
+  let statusTitle = `第 ${curSeg} / ${totalSegs} 段 · ${voiceObj?.label || state.ttsConfig.voice}`;
+  let statusSub = `${modelShort}`;
+  if (!state.ttsConfig.hasApiKey) {
+    statusTitle = '尚未配置 Google AI API Key';
+    statusSub = '点击右侧设置按钮填入 Key 即可开启听书';
+  } else if (state.ttsStatus === 'synthesizing') {
+    statusTitle = `正在合成第 ${curSeg}/${totalSegs} 段语音…`;
+    statusSub = `${modelShort} · ${state.ttsConfig.voice}`;
+  } else if (state.ttsStatus === 'error') {
+    statusTitle = '语音合成出错';
+    statusSub = state.ttsError || '请检查网络或 API Key 配置';
+  } else if (state.ttsStatus === 'playing') {
+    const preview = ttsSegments[state.ttsSegIndex]?.text.slice(0, 32) || '';
+    statusSub = preview ? `${modelShort} · ${preview}…` : modelShort;
+  } else if (state.ttsStatus === 'paused') {
+    statusTitle = `已暂停 (${curSeg}/${totalSegs})`;
+  }
+
+  const playIcon =
+    state.ttsStatus === 'synthesizing'
+      ? `<span class="tts-spinner"></span>`
+      : state.ttsStatus === 'playing'
+        ? ICON_PAUSE
+        : ICON_PLAY;
+
+  const sleepLabel =
+    state.ttsSleepMode === '15m'
+      ? '15m'
+      : state.ttsSleepMode === '30m'
+        ? '30m'
+        : state.ttsSleepMode === 'chapter'
+          ? '本章'
+          : '定时';
+
+  slot.innerHTML = `
+    <div class="tts-bar">
+      <div class="tts-controls-left">
+        <button class="icon-btn" id="tts-prev-seg-btn" title="上一段" ${state.ttsSegIndex <= 0 ? 'disabled' : ''}>
+          ${ICON_SKIP_PREV}
+        </button>
+        <button class="tts-play-btn" id="tts-play-toggle-btn" title="${state.ttsStatus === 'playing' ? '暂停' : '开始朗读'}" ${state.ttsStatus === 'synthesizing' ? 'disabled' : ''}>
+          ${playIcon}
+        </button>
+        <button class="icon-btn" id="tts-next-seg-btn" title="下一段" ${state.ttsSegIndex + 1 >= totalSegs ? 'disabled' : ''}>
+          ${ICON_SKIP_NEXT}
+        </button>
+      </div>
+
+      <div class="tts-status-mid" id="tts-open-settings-area" style="cursor:pointer" title="点击打开听书音色与引擎设置">
+        <div class="tts-status-title">${escapeHtml(statusTitle)}</div>
+        <div class="tts-status-sub">${escapeHtml(statusSub)}</div>
+      </div>
+
+      <div class="tts-controls-right">
+        <button class="tts-pill-btn" id="tts-rate-cycle-btn" title="切换朗读倍速">
+          ${state.ttsConfig.playbackRate}x
+        </button>
+        <button class="tts-pill-btn ${state.ttsSleepMode !== 'off' ? 'active' : ''}" id="tts-sleep-cycle-btn" title="定时关闭">
+          ${sleepLabel}
+        </button>
+        <button class="icon-btn ${state.overlay === 'tts-settings' ? 'active' : ''}" id="tts-settings-btn" title="Google AI TTS 音色与引擎设置">
+          ${ICON_SLIDERS}
+        </button>
+        <button class="icon-btn" id="tts-close-btn" title="关闭听书模式" style="font-size:12px">✕</button>
+      </div>
+    </div>
+  `;
 }
 
 function isCurrentSpotBookmarked(): BookmarkEntry | undefined {
@@ -1078,6 +1712,13 @@ function updateReaderChrome(): void {
   if (tocBtn) tocBtn.classList.toggle('active', state.overlay === 'toc');
   const searchBtn = document.getElementById('toggle-search-btn');
   if (searchBtn) searchBtn.classList.toggle('active', state.overlay === 'search');
+  const ttsBtn = document.getElementById('toggle-tts-btn');
+  if (ttsBtn) {
+    ttsBtn.classList.toggle(
+      'active',
+      state.ttsOpen || state.overlay === 'tts-settings',
+    );
+  }
   const prefsBtn = document.getElementById('toggle-prefs-btn');
   if (prefsBtn) prefsBtn.classList.toggle('active', state.overlay === 'prefs');
 
@@ -1324,6 +1965,104 @@ function renderReaderOverlay(): void {
         </div>
       </div>
     `;
+    return;
+  }
+
+  if (state.overlay === 'tts-settings') {
+    const tc = state.ttsConfig;
+    const keyBadge =
+      tc.apiKeySource === 'stored'
+        ? `<span style="color:#16a34a;font-size:11px;font-weight:600">● 已配置 (${escapeHtml(tc.maskedApiKey)})</span>`
+        : tc.apiKeySource === 'env'
+          ? `<span style="color:#16a34a;font-size:11px;font-weight:600">● 环境变量已生效 (${escapeHtml(tc.maskedApiKey)})</span>`
+          : `<span style="color:#ea580c;font-size:11px;font-weight:600">● 未配置 API Key</span>`;
+
+    host.innerHTML = `
+      <div class="drawer-backdrop" id="overlay-backdrop" style="background:transparent">
+        <div class="prefs-popover" id="tts-settings-card" style="width:min(324px,calc(100% - 16px))">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <span style="font-size:12.5px;font-weight:700">🎧 Google AI Ultra 听书设置</span>
+            ${keyBadge}
+          </div>
+
+          <div class="pref-block">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <span class="pref-label">Google AI / Gemini API Key</span>
+              <button class="icon-btn" id="open-aistudio-key-link" style="height:22px;font-size:11px;color:var(--accent)">
+                ${ICON_EXTERNAL} 获取 Key
+              </button>
+            </div>
+            <div class="custom-font-row">
+              <input
+                id="tts-apikey-input"
+                type="password"
+                placeholder="${tc.hasApiKey ? '输入新 Key 覆盖当前配置…' : '粘贴 AQ... 或 AIza... 开头的 Gemini API Key'}"
+                autocomplete="off"
+              />
+              <button class="primary-btn" id="save-tts-apikey-btn" style="height:27px;padding:0 10px;font-size:11.5px">保存</button>
+              ${
+                tc.apiKeySource === 'stored'
+                  ? `<button class="icon-btn" id="clear-tts-apikey-btn" title="清除已保存的 Key">${ICON_TRASH}</button>`
+                  : ''
+              }
+            </div>
+            <span style="font-size:10.5px;color:var(--reader-muted);line-height:1.4">
+              密钥仅加密权限保存在本机插件目录，支持 Google AI Ultra 订阅附带的 Cloud / AI Studio 额度。
+            </span>
+          </div>
+
+          <div class="pref-block">
+            <span class="pref-label">TTS 语音模型</span>
+            <select id="tts-model-select" class="model-select">
+              ${TTS_MODELS.map(
+                (m) => `
+                <option value="${escapeHtml(m.id)}" ${tc.model === m.id ? 'selected' : ''}>
+                  ${escapeHtml(m.label)}
+                </option>
+              `,
+              ).join('')}
+            </select>
+            <span style="font-size:10.5px;color:var(--reader-muted)">
+              ${escapeHtml(TTS_MODELS.find((m) => m.id === tc.model)?.desc || '')}
+            </span>
+          </div>
+
+          <div class="pref-block">
+            <span class="pref-label">Studio 主播音色（支持中英双语）</span>
+            <div class="voice-grid">
+              ${TTS_VOICES.map(
+                (v) => `
+                <button class="voice-chip ${tc.voice === v.id ? 'active' : ''}" data-tts-voice="${v.id}">
+                  <span class="voice-chip-name">${escapeHtml(v.label)}</span>
+                  <span class="voice-chip-desc">${escapeHtml(v.desc)}</span>
+                </button>
+              `,
+              ).join('')}
+            </div>
+          </div>
+
+          <div class="pref-block">
+            <span class="pref-label">语气导演提示（可选，仅 Gemini TTS）</span>
+            <div class="custom-font-row">
+              <input
+                id="tts-style-input"
+                type="text"
+                placeholder="留空为纯净原声，或如：温和沉稳的有声书旁白"
+                value="${escapeHtml(tc.stylePrompt)}"
+              />
+              <button class="primary-btn" id="save-tts-style-btn" style="height:27px;padding:0 9px;font-size:11.5px">保存</button>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid var(--reader-border);padding-top:8px;display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:11px;color:var(--reader-muted)">本地已缓存 ${tc.cachedCount} 段音频</span>
+            <button class="icon-btn" id="clear-tts-cache-btn" style="font-size:11px">
+              ${ICON_TRASH} 清理缓存
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
   }
 }
 
@@ -1346,6 +2085,7 @@ function renderSelectionToolbar(): void {
   bar.style.top = `${clampedY}px`;
 
   bar.innerHTML = `
+    <button class="sel-btn" data-sel-action="listen">🎧 朗读</button>
     ${state.canUpdateContext ? `<button class="sel-btn" data-sel-action="context">📌 引用到对话</button>` : ''}
     ${state.canMessage ? `<button class="sel-btn" data-sel-action="ask">✨ 问 AI</button>` : ''}
     <button class="sel-btn" data-sel-action="bookmark">🔖 摘录</button>
@@ -1373,6 +2113,7 @@ function renderReaderView(): string {
         <div class="reader-top-actions">
           <button class="icon-btn" id="toggle-toc-btn" title="目录与书签">${ICON_TOC}</button>
           <button class="icon-btn" id="toggle-search-btn" title="全书搜索">${ICON_SEARCH}</button>
+          <button class="icon-btn" id="toggle-tts-btn" title="Google AI 听书模式">${ICON_HEADPHONES}</button>
           <button class="icon-btn" id="quick-bookmark-btn" title="添加/移除书签">${ICON_BOOKMARK}</button>
           <button class="icon-btn" id="toggle-prefs-btn" title="字体与阅读主题" style="font-weight:700;font-size:12.5px">Aa</button>
         </div>
@@ -1383,6 +2124,8 @@ function renderReaderView(): string {
       <div id="reader-viewport" class="reader-viewport ${state.prefs.viewMode === 'paginated' ? 'paginated' : ''}">
         <article id="reader-article" class="reader-article"></article>
       </div>
+
+      <div id="reader-tts-slot"></div>
 
       <div class="reader-bottombar">
         <button class="icon-btn" id="bottom-prev-btn">${state.prefs.viewMode === 'paginated' ? '‹ 上一页' : '‹ 上一章'}</button>
@@ -1404,6 +2147,7 @@ function renderRoot(): void {
   } else {
     root.innerHTML = renderReaderView();
     renderChapterIntoDom();
+    renderTtsBar();
     renderReaderOverlay();
     updateReaderChrome();
     renderSelectionToolbar();
@@ -1451,7 +2195,14 @@ document.addEventListener('click', async (ev) => {
     const chapTitle = state.chapter?.chapterTitle || '';
     const bookTitle = state.activeBook.title;
 
-    if (action === 'copy') {
+    if (action === 'listen') {
+      const targetSeg = state.selectionSegIndex >= 0 ? state.selectionSegIndex : findVisibleSegmentIndex();
+      window.getSelection()?.removeAllRanges();
+      state.selectionText = '';
+      renderSelectionToolbar();
+      void playTtsSegment(targetSeg);
+      return;
+    } else if (action === 'copy') {
       await copyText(text);
       showToast('已复制选中段落');
     } else if (action === 'bookmark') {
@@ -1553,11 +2304,133 @@ document.addEventListener('click', async (ev) => {
 
   // Reader Top Bar
   if (target.closest('#back-to-shelf-btn')) {
+    stopTtsPlayback(true);
     state.view = 'shelf';
     state.overlay = null;
     state.selectionText = '';
     renderRoot();
     void loadMissingCovers();
+    return;
+  }
+  if (target.closest('#toggle-tts-btn')) {
+    if (!state.ttsOpen) {
+      state.ttsOpen = true;
+      renderTtsBar();
+      updateReaderChrome();
+      if (state.ttsConfig.hasApiKey) {
+        void playTtsSegment(findVisibleSegmentIndex());
+      } else {
+        state.overlay = 'tts-settings';
+        renderReaderOverlay();
+        updateReaderChrome();
+      }
+    } else {
+      toggleTtsPlayPause();
+    }
+    return;
+  }
+  // Audiobook Player Bar & TTS Settings controls
+  if (target.closest('#tts-play-toggle-btn')) {
+    toggleTtsPlayPause();
+    return;
+  }
+  if (target.closest('#tts-prev-seg-btn')) {
+    if (state.ttsSegIndex > 0) void playTtsSegment(state.ttsSegIndex - 1);
+    return;
+  }
+  if (target.closest('#tts-next-seg-btn')) {
+    if (state.ttsSegIndex + 1 < ttsSegments.length) void playTtsSegment(state.ttsSegIndex + 1);
+    return;
+  }
+  if (target.closest('#tts-close-btn')) {
+    if (state.overlay === 'tts-settings') {
+      state.overlay = null;
+      renderReaderOverlay();
+    }
+    stopTtsPlayback(true);
+    return;
+  }
+  if (target.closest('#tts-settings-btn') || target.closest('#tts-open-settings-area')) {
+    state.overlay = state.overlay === 'tts-settings' ? null : 'tts-settings';
+    renderReaderOverlay();
+    renderTtsBar();
+    updateReaderChrome();
+    return;
+  }
+  if (target.closest('#tts-rate-cycle-btn')) {
+    const curIdx = TTS_RATES.findIndex((r) => Math.abs(r - state.ttsConfig.playbackRate) < 0.05);
+    const nextRate = TTS_RATES[(curIdx + 1) % TTS_RATES.length];
+    await saveTtsSettingsPatch({ playbackRate: nextRate });
+    showToast(`听书倍速：${nextRate}x`);
+    return;
+  }
+  if (target.closest('#tts-sleep-cycle-btn')) {
+    const order: Array<'off' | '15m' | '30m' | 'chapter'> = ['off', '15m', '30m', 'chapter'];
+    const nextMode = order[(order.indexOf(state.ttsSleepMode) + 1) % order.length];
+    state.ttsSleepMode = nextMode;
+    state.ttsSleepUntilMs =
+      nextMode === '15m'
+        ? Date.now() + 15 * 60 * 1000
+        : nextMode === '30m'
+          ? Date.now() + 30 * 60 * 1000
+          : 0;
+    renderTtsBar();
+    const labelMap = {
+      off: '已关闭定时停止',
+      '15m': '15 分钟后自动停止朗读',
+      '30m': '30 分钟后自动停止朗读',
+      chapter: '读完本章后自动停止',
+    };
+    showToast(labelMap[nextMode]);
+    return;
+  }
+  if (target.closest('#open-aistudio-key-link')) {
+    void app.openLink({ url: 'https://aistudio.google.com/apikey' });
+    return;
+  }
+  if (target.closest('#save-tts-apikey-btn')) {
+    const inp = document.getElementById('tts-apikey-input') as HTMLInputElement | null;
+    const rawKey = inp?.value.trim() || '';
+    if (!rawKey) {
+      showToast('请粘贴有效的 API Key');
+      return;
+    }
+    await saveTtsSettingsPatch({ apiKey: rawKey });
+    showToast('已保存 Google AI API Key');
+    return;
+  }
+  if (target.closest('#clear-tts-apikey-btn')) {
+    await saveTtsSettingsPatch({ clearApiKey: true });
+    showToast('已清除本地保存的 API Key');
+    return;
+  }
+  const voiceChip = target.closest<HTMLElement>('[data-tts-voice]');
+  if (voiceChip) {
+    const voice = voiceChip.dataset.ttsVoice || 'Kore';
+    await saveTtsSettingsPatch({ voice });
+    showToast(`已切换音色：${voice}`);
+    if (state.ttsStatus === 'playing') {
+      void playTtsSegment(state.ttsSegIndex);
+    }
+    return;
+  }
+  if (target.closest('#save-tts-style-btn')) {
+    const inp = document.getElementById('tts-style-input') as HTMLInputElement | null;
+    const stylePrompt = inp?.value.trim() || '';
+    await saveTtsSettingsPatch({ stylePrompt });
+    showToast(stylePrompt ? '已更新语气提示' : '已恢复默认原声朗读');
+    return;
+  }
+  if (target.closest('#clear-tts-cache-btn')) {
+    ttsMemCache.clear();
+    const res = await app.callServerTool({
+      name: 'app_tts_clear_cache',
+      arguments: {},
+    });
+    const sc = res.structuredContent as { removed?: number; ttsConfig?: TtsPublicConfig } | undefined;
+    if (sc?.ttsConfig) state.ttsConfig = sc.ttsConfig;
+    renderReaderOverlay();
+    showToast(`已清理 ${sc?.removed ?? 0} 段本地缓存音频`);
     return;
   }
   if (target.closest('#toggle-toc-btn')) {
@@ -1838,9 +2711,24 @@ document.addEventListener('input', (ev) => {
   }
 });
 
+document.addEventListener('change', (ev) => {
+  const target = ev.target as HTMLSelectElement | null;
+  if (!target) return;
+  if (target.id === 'tts-model-select') {
+    const model = target.value;
+    void saveTtsSettingsPatch({ model }).then(() => {
+      showToast('已切换 TTS 模型');
+      if (state.ttsStatus === 'playing') {
+        void playTtsSegment(state.ttsSegIndex);
+      }
+    });
+  }
+});
+
 document.addEventListener('keydown', (ev) => {
   const target = ev.target as HTMLElement | null;
-  const inInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+  const inInput =
+    target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
 
   if (inInput && ev.key === 'Enter' && target.id === 'book-search-input') {
     ev.preventDefault();
@@ -1856,10 +2744,25 @@ document.addEventListener('keydown', (ev) => {
     }
     return;
   }
+  if (inInput && ev.key === 'Enter' && target.id === 'tts-apikey-input') {
+    ev.preventDefault();
+    const rawKey = ((target as HTMLInputElement).value || '').trim();
+    if (rawKey) {
+      void saveTtsSettingsPatch({ apiKey: rawKey }).then(() => {
+        showToast('已保存 Google AI API Key');
+      });
+    }
+    return;
+  }
 
   if (inInput) return;
 
   if (state.view === 'reader' && !state.overlay) {
+    if (ev.key === ' ' && state.ttsOpen) {
+      ev.preventDefault();
+      toggleTtsPlayPause();
+      return;
+    }
     if (ev.key === 'ArrowRight') {
       ev.preventDefault();
       stepPage(1);
@@ -1873,6 +2776,19 @@ document.addEventListener('keydown', (ev) => {
     state.overlay = null;
     renderReaderOverlay();
     updateReaderChrome();
+  }
+});
+
+// Double-clicking a paragraph while audiobook bar is open jumps narration to that paragraph
+document.addEventListener('dblclick', (ev) => {
+  if (state.view !== 'reader' || !state.ttsOpen) return;
+  const target = ev.target as HTMLElement | null;
+  const segEl = target?.closest<HTMLElement>('#reader-article [data-tts-seg]');
+  if (!segEl) return;
+  const idx = Number.parseInt(segEl.getAttribute('data-tts-seg') || '-1', 10);
+  if (idx >= 0) {
+    window.getSelection()?.removeAllRanges();
+    void playTtsSegment(idx);
   }
 });
 
@@ -1897,6 +2813,12 @@ document.addEventListener('mouseup', () => {
       }
       return;
     }
+    const anchorEl =
+      sel.anchorNode instanceof HTMLElement
+        ? sel.anchorNode
+        : sel.anchorNode?.parentElement ?? null;
+    const segAttr = anchorEl?.closest('[data-tts-seg]')?.getAttribute('data-tts-seg');
+    state.selectionSegIndex = segAttr !== null && segAttr !== undefined ? Number.parseInt(segAttr, 10) : -1;
     const rect = sel.getRangeAt(0).getBoundingClientRect();
     state.selectionText = text;
     state.selectionX = rect.left + rect.width / 2;

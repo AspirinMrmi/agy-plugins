@@ -12,7 +12,7 @@
 
 | 插件 | 包含组件 | 适用平台 | 简介 | 文档 |
 | --- | --- | --- | --- | --- |
-| [`mac-books`](mac-books/) | MCP App（侧边栏 + 全局导航）、Skill | macOS | 连接本地 macOS **图书（Apple Books）** 书库，在 Antigravity 侧边栏沉浸阅读 EPUB / PDF 图书，支持多级目录、全文搜索、书签摘录、进度记忆与一键 AI 划词解读。 | [English](mac-books/README.md) / [简体中文](mac-books/README.zh-CN.md) |
+| [`mac-books`](mac-books/) | MCP App（侧边栏 + 全局导航）、Skill | macOS | 连接本地 macOS **图书（Apple Books）** 书库，在 Antigravity 侧边栏沉浸阅读与听书（**Google AI TTS 有声书模式**），支持多级目录、全文搜索、书签摘录、进度记忆与一键 AI 划词解读。 | [English](mac-books/README.md) / [简体中文](mac-books/README.zh-CN.md) |
 
 ---
 
