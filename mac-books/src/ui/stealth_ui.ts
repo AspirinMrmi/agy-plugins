@@ -484,7 +484,7 @@ export function buildStealthArticleHtml(opts: {
     img.replaceWith(chip);
   });
 
-  const blockSelector = 'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre';
+  const blockSelector = 'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, div';
   const rawCandidates = Array.from(temp.querySelectorAll<HTMLElement>(blockSelector));
   const blocks: Array<{ html: string; isHeading: boolean }> = [];
 

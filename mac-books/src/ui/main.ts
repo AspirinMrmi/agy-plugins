@@ -367,6 +367,7 @@ let toastTimer: number | null = null;
 let saveProgressTimer: number | null = null;
 let coverFetchInFlight = false;
 let isRestoringPosition = false;
+let savedPreBossPos: { pageIndex: number; scrollRatio: number; scrollTop: number } | null = null;
 
 // TTS runtime objects
 let ttsSegments: TtsSegment[] = [];
@@ -420,6 +421,70 @@ function applyPrefsToCss(): void {
     shell.classList.toggle('stealth-active', isStealthMode());
     shell.classList.toggle('boss-shield-active', isStealthMode() && state.bossShieldActive);
   }
+}
+
+function toggleBossShield(): void {
+  if (!isStealthMode()) return;
+  const viewport = document.getElementById('reader-viewport');
+  const article = document.getElementById('reader-article');
+
+  if (!state.bossShieldActive) {
+    savedPreBossPos = {
+      pageIndex: state.pageIndex,
+      scrollRatio: state.scrollRatio,
+      scrollTop: viewport?.scrollTop ?? 0,
+    };
+    state.bossShieldActive = true;
+    applyPrefsToCss();
+
+    if (state.prefs.viewMode === 'paginated' && viewport && article) {
+      measurePagination();
+      const targetPage = Math.min(
+        state.totalPages - 1,
+        Math.max(0, Math.round(savedPreBossPos.scrollRatio * Math.max(0, state.totalPages - 1))),
+      );
+      state.pageIndex = targetPage;
+      const vw = viewport.clientWidth;
+      article.style.transition = 'none';
+      article.style.transform = `translateX(${-state.pageIndex * vw}px)`;
+      void article.offsetWidth;
+      article.style.transition = '';
+    } else if (viewport && savedPreBossPos) {
+      const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      viewport.scrollTop = Math.round(savedPreBossPos.scrollRatio * maxScroll);
+    }
+  } else {
+    state.bossShieldActive = false;
+    applyPrefsToCss();
+
+    if (state.prefs.viewMode === 'paginated' && viewport && article) {
+      measurePagination();
+      if (savedPreBossPos) {
+        state.scrollRatio = savedPreBossPos.scrollRatio;
+        state.pageIndex = Math.min(
+          state.totalPages - 1,
+          Math.max(0, savedPreBossPos.pageIndex),
+        );
+      } else {
+        state.pageIndex = Math.min(state.totalPages - 1, Math.max(0, state.pageIndex));
+      }
+      const vw = viewport.clientWidth;
+      article.style.transition = 'none';
+      article.style.transform = `translateX(${-state.pageIndex * vw}px)`;
+      void article.offsetWidth;
+      article.style.transition = '';
+    } else if (viewport && savedPreBossPos) {
+      viewport.scrollTop = savedPreBossPos.scrollTop;
+      state.scrollRatio = savedPreBossPos.scrollRatio;
+    }
+    savedPreBossPos = null;
+
+    if (state.ttsOpen && state.ttsStatus === 'playing') {
+      highlightAndFollowSegment(state.ttsSegIndex);
+    }
+  }
+
+  updateReaderChrome();
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -696,6 +761,9 @@ async function loadChapter(
     state.chapter = data.chapter;
     state.scrollRatio = opts?.targetRatio ?? 0;
     state.pageIndex = 0;
+    state.bossShieldActive = false;
+    savedPreBossPos = null;
+    applyPrefsToCss();
     if (data.progress && state.activeBook) {
       state.activeBook.progress = data.progress;
     }
@@ -3119,9 +3187,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (target.closest('#st-boss-toggle-btn')) {
-    state.bossShieldActive = !state.bossShieldActive;
-    applyPrefsToCss();
-    updateReaderChrome();
+    toggleBossShield();
     return;
   }
   const toggleFolderBtn = target.closest<HTMLElement>('[data-st-toggle-folder]');
@@ -3526,6 +3592,8 @@ document.addEventListener('keydown', (ev) => {
       ev.preventDefault();
       stepPage(-1);
     } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
       const lb = document.getElementById('mb-lightbox');
       if (lb) {
         lb.remove();
@@ -3535,9 +3603,7 @@ document.addEventListener('keydown', (ev) => {
         const now = Date.now();
         if (now - lastEscapePressMs < 480) {
           lastEscapePressMs = 0;
-          state.bossShieldActive = !state.bossShieldActive;
-          applyPrefsToCss();
-          updateReaderChrome();
+          toggleBossShield();
         } else {
           lastEscapePressMs = now;
         }
