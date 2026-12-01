@@ -1,8 +1,8 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "mac-books",
-  "displayName": "Mac Books",
-  "version": "0.2.0",
+  "displayName": "Git Diff",
+  "version": "0.3.0",
   "description": "Connect to your macOS Apple Books library and read or listen to EPUB/PDF books in Antigravity's side panel with Google AI TTS audiobook mode, TOC, search, bookmarks, and AI quote Q&A.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

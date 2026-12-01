@@ -126,6 +126,11 @@ function countCacheFiles(dataDir: string): number {
   }
 }
 
+export function getResolvedGeminiApiKey(dataDir: string): string {
+  const stored = readStoredConfig(dataDir);
+  return resolveApiKey(stored).key;
+}
+
 export function getTtsPublicConfig(dataDir: string): TtsPublicConfig {
   const stored = readStoredConfig(dataDir);
   const { key, source } = resolveApiKey(stored);

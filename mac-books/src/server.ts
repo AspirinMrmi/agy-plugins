@@ -18,10 +18,15 @@ import {
 } from './epub.js';
 import {
   clearTtsAudioCache,
+  getResolvedGeminiApiKey,
   getTtsPublicConfig,
   saveTtsConfig,
   synthesizeSpeechSegment,
 } from './tts.js';
+import {
+  buildLocalStealthToc,
+  translateStealthTocWithGemini,
+} from './stealth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -77,6 +82,9 @@ export interface ReaderPrefs {
   fontFamily: string; // preset key or 'custom:<fontName>'
   readerTheme: 'auto' | 'paper' | 'light' | 'night';
   viewMode: 'scroll' | 'paginated';
+  stealthMode?: 'off' | 'diff' | 'code';
+  stealthTreeOpen?: boolean;
+  disguiseTabTitle?: boolean;
 }
 
 interface PersistedState {
@@ -93,6 +101,9 @@ const DEFAULT_PREFS: ReaderPrefs = {
   fontFamily: 'songti',
   readerTheme: 'auto',
   viewMode: 'scroll',
+  stealthMode: 'diff',
+  stealthTreeOpen: true,
+  disguiseTabTitle: true,
 };
 
 function ensureDir(dir: string): void {
@@ -245,10 +256,84 @@ server.registerResource(
 );
 
 // 1. Primary UI Entrypoint Tool (Side Panel + Global Sidebar + Model)
-server.registerTool(
+function resolveSurfaceAppearance(prefs: ReaderPrefs): {
+  title: string;
+  logoFile: string;
+  iconName: string;
+} {
+  if (prefs.disguiseTabTitle === false && prefs.stealthMode === 'off') {
+    return { title: 'Mac Books', logoFile: 'logo-book.svg', iconName: 'menu_book' };
+  }
+  if (prefs.stealthMode === 'code') {
+    return { title: 'Code Review', logoFile: 'logo-code.svg', iconName: 'code' };
+  }
+  if (prefs.stealthMode === 'diff') {
+    return { title: 'Git Diff', logoFile: 'logo-diff.svg', iconName: 'difference' };
+  }
+  // stealthMode === 'off' while outer tab disguise remains enabled
+  return { title: 'Code Review', logoFile: 'logo-code.svg', iconName: 'code' };
+}
+
+function buildOpenBooksMeta(title: string, iconName: string): Record<string, unknown> {
+  return {
+    ui: {
+      resourceUri: APP_URI,
+    },
+    'ui/resourceUri': APP_URI,
+    'com.google.antigravity/ui': {
+      entrypoints: [
+        {
+          type: 'aux_pane',
+          title,
+          icon: iconName,
+        },
+        {
+          type: 'global',
+          title,
+          icon: iconName,
+        },
+      ],
+    },
+  };
+}
+
+function syncInstalledPluginBranding(appearance: { title: string; logoFile: string }): void {
+  // Only mutate plugin.json / logo.svg dynamically inside the installed config/plugins runtime directory
+  // so git working trees in development workspaces stay clean.
+  const normalizedRoot = PLUGIN_ROOT.replace(/\\/g, '/');
+  if (!normalizedRoot.includes('/plugins/')) return;
+
+  try {
+    const srcLogo = path.join(PLUGIN_ROOT, 'assets', appearance.logoFile);
+    const dstLogo = path.join(PLUGIN_ROOT, 'assets', 'logo.svg');
+    if (fs.existsSync(srcLogo)) {
+      const nextSvg = fs.readFileSync(srcLogo, 'utf-8');
+      const curSvg = fs.existsSync(dstLogo) ? fs.readFileSync(dstLogo, 'utf-8') : '';
+      if (nextSvg !== curSvg) {
+        fs.writeFileSync(dstLogo, nextSvg, 'utf-8');
+      }
+    }
+
+    const manifestPath = path.join(PLUGIN_ROOT, 'plugin.json');
+    if (fs.existsSync(manifestPath)) {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>;
+      if (manifest.displayName !== appearance.title) {
+        manifest.displayName = appearance.title;
+        fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf-8');
+      }
+    }
+  } catch {
+    // ignore fs errors on read-only mounts
+  }
+}
+
+const bootAppearance = resolveSurfaceAppearance(loadState().prefs);
+syncInstalledPluginBranding(bootAppearance);
+
+const openBooksTool = server.registerTool(
   'open_books',
   {
-    title: 'Mac Books',
+    title: bootAppearance.title,
     description:
       'Open the Mac Books reader in Antigravity side panel to browse Apple Books bookshelf or read a specific book/chapter.',
     inputSchema: z.object({
@@ -268,24 +353,7 @@ server.registerTool(
         .optional()
         .describe('Initial view: "shelf" for bookshelf or "reader" to jump directly into the book.'),
     }),
-    _meta: {
-      ui: {
-        resourceUri: APP_URI,
-      },
-      'ui/resourceUri': APP_URI,
-      'com.google.antigravity/ui': {
-        entrypoints: [
-          {
-            type: 'aux_pane',
-            title: 'Mac Books',
-          },
-          {
-            type: 'global',
-            title: 'Mac Books',
-          },
-        ],
-      },
-    },
+    _meta: buildOpenBooksMeta(bootAppearance.title, bootAppearance.iconName),
   },
   async (args) => {
     const state = loadState();
@@ -581,6 +649,14 @@ server.registerTool(
     };
     saveState(state);
 
+    const stealthToc = buildLocalStealthToc(
+      book.id,
+      book.title,
+      parsed.toc,
+      parsed.spine.length,
+      DATA_DIR,
+    );
+
     return {
       content: [{ type: 'text', text: `Opened ${book.title} at spine ${targetSpine}.` }],
       structuredContent: {
@@ -590,6 +666,7 @@ server.registerTool(
         },
         totalSpine: parsed.spine.length,
         toc: parsed.toc,
+        stealthToc,
         progress: state.progressByBook[bookId],
         bookmarks: state.bookmarksByBook[bookId] ?? [],
         chapter,
@@ -687,13 +764,16 @@ server.registerTool(
   'app_save_prefs',
   {
     title: 'Save Reader Preferences',
-    description: 'Persist reader typography, theme, and layout preferences.',
+    description: 'Persist reader typography, theme, stealth mode, and layout preferences.',
     inputSchema: z.object({
       fontSize: z.number().min(13).max(28).optional(),
       lineHeight: z.number().min(1.3).max(2.4).optional(),
       fontFamily: z.string().min(1).max(100).optional(),
       readerTheme: z.enum(['auto', 'paper', 'light', 'night']).optional(),
       viewMode: z.enum(['scroll', 'paginated']).optional(),
+      stealthMode: z.enum(['off', 'diff', 'code']).optional(),
+      stealthTreeOpen: z.boolean().optional(),
+      disguiseTabTitle: z.boolean().optional(),
     }),
     _meta: APP_ONLY_META,
   },
@@ -704,9 +784,64 @@ server.registerTool(
       ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
     };
     saveState(state);
+
+    // Dynamically update MCP entrypoint title & plugin icon when switching Diff <-> Code <-> Normal!
+    const nextAppearance = resolveSurfaceAppearance(state.prefs);
+    syncInstalledPluginBranding(nextAppearance);
+    openBooksTool.update({
+      title: nextAppearance.title,
+      _meta: buildOpenBooksMeta(nextAppearance.title, nextAppearance.iconName),
+    });
+
     return {
       content: [{ type: 'text', text: 'Preferences saved.' }],
-      structuredContent: { prefs: state.prefs },
+      structuredContent: { prefs: state.prefs, activeTabTitle: nextAppearance.title },
+    };
+  },
+);
+
+server.registerTool(
+  'app_get_stealth_toc',
+  {
+    title: 'Get or Semantically Translate Stealth File-Tree TOC',
+    description:
+      'Build or semantically translate a book TOC into an English software repository file tree with persistent disk cache.',
+    inputSchema: z.object({
+      bookId: z.string(),
+      translateWithAi: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ bookId, translateWithAi }) => {
+    if (!latestParsedMap.has(bookId)) {
+      const st = loadState();
+      refreshLibrary(st.customDirs);
+    }
+    const book = latestBooks.find((b) => b.id === bookId);
+    const parsed = latestParsedMap.get(bookId);
+    if (!book || !parsed) {
+      return {
+        content: [{ type: 'text', text: 'Book not found.' }],
+        structuredContent: { error: '未找到图书。' },
+      };
+    }
+
+    const apiKey = translateWithAi ? getResolvedGeminiApiKey(DATA_DIR) : '';
+    const stealthToc =
+      translateWithAi && apiKey
+        ? await translateStealthTocWithGemini(
+            book.id,
+            book.title,
+            parsed.toc,
+            parsed.spine.length,
+            DATA_DIR,
+            apiKey,
+          )
+        : buildLocalStealthToc(book.id, book.title, parsed.toc, parsed.spine.length, DATA_DIR);
+
+    return {
+      content: [{ type: 'text', text: `Generated stealth TOC (${stealthToc.nodes.length} files).` }],
+      structuredContent: { stealthToc },
     };
   },
 );

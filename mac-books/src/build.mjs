@@ -55,7 +55,7 @@ const html = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mac Books</title>
+  <title>Git Diff</title>
   <style>
 ${cssCode}
   </style>

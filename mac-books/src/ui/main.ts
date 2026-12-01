@@ -5,6 +5,14 @@ import {
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import DOMPurify from 'dompurify';
 import { z } from 'zod';
+import {
+  buildStealthArticleHtml,
+  findActiveStealthNode,
+  getLanguageLabel,
+  renderExtIcon,
+  renderStealthTreeHtml,
+  type StealthBookToc,
+} from './stealth_ui.js';
 
 interface ReadingProgress {
   spineIndex: number;
@@ -30,6 +38,9 @@ interface ReaderPrefs {
   fontFamily: string;
   readerTheme: 'auto' | 'paper' | 'light' | 'night';
   viewMode: 'scroll' | 'paginated';
+  stealthMode?: 'off' | 'diff' | 'code';
+  stealthTreeOpen?: boolean;
+  disguiseTabTitle?: boolean;
 }
 
 interface FontPreset {
@@ -262,8 +273,13 @@ const ICON_PAUSE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="curren
 const ICON_SKIP_PREV = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></svg>`;
 const ICON_SKIP_NEXT = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg>`;
 const ICON_SLIDERS = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>`;
+const ICON_CODE_STEALTH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
+const ICON_SIDEBAR_TREE = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>`;
+const ICON_GEAR = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
 
-const app = new App({ name: 'Mac Books', version: '0.1.0' }, {}, { autoResize: false });
+const ICON_GIT_DIFF = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><line x1="6" y1="8.5" x2="6" y2="15.5"/><path d="M6 10c0 4 12 1 12 5.5"/><line x1="15" y1="6" x2="21" y2="6"/><line x1="18" y1="3" x2="18" y2="9"/></svg>`;
+
+const app = new App({ name: 'Git Diff', version: '0.2.0' }, {}, { autoResize: false });
 
 const state = {
   connected: false,
@@ -286,11 +302,19 @@ const state = {
     fontFamily: 'songti',
     readerTheme: 'auto',
     viewMode: 'scroll',
+    stealthMode: 'diff',
+    stealthTreeOpen: true,
+    disguiseTabTitle: true,
   } as ReaderPrefs,
 
   // Reader active state
   activeBook: null as BookItem | null,
   toc: [] as TocItem[],
+  stealthToc: null as StealthBookToc | null,
+  stealthTranslating: false,
+  stealthShowCnHint: false,
+  stealthCollapsedFolders: new Set<string>(),
+  bossShieldActive: false,
   bookmarks: [] as BookmarkEntry[],
   chapter: null as ChapterContent | null,
   loadingChapter: false,
@@ -367,18 +391,34 @@ function showToast(msg: string): void {
   }, 1800);
 }
 
+function isStealthMode(): boolean {
+  return state.prefs.stealthMode === 'diff' || state.prefs.stealthMode === 'code';
+}
+
+function resolveSurfaceTitle(): string {
+  if (state.prefs.disguiseTabTitle === false && state.prefs.stealthMode === 'off') {
+    return 'Mac Books';
+  }
+  if (state.prefs.stealthMode === 'code') return 'Code Review';
+  if (state.prefs.stealthMode === 'diff') return 'Git Diff';
+  return 'Code Review';
+}
+
 function applyPrefsToCss(): void {
   const root = document.documentElement;
   root.style.setProperty('--reader-font-size', `${state.prefs.fontSize}px`);
   root.style.setProperty('--reader-line-height', String(state.prefs.lineHeight));
   root.style.setProperty('--reader-font-family', resolveFontStack(state.prefs.fontFamily));
+  document.title = resolveSurfaceTitle();
 
   const shell = document.querySelector('.reader-shell');
   if (shell) {
     shell.classList.remove('reader-theme-paper', 'reader-theme-light', 'reader-theme-night');
-    if (state.prefs.readerTheme !== 'auto') {
+    if (!isStealthMode() && state.prefs.readerTheme !== 'auto') {
       shell.classList.add(`reader-theme-${state.prefs.readerTheme}`);
     }
+    shell.classList.toggle('stealth-active', isStealthMode());
+    shell.classList.toggle('boss-shield-active', isStealthMode() && state.bossShieldActive);
   }
 }
 
@@ -558,6 +598,7 @@ async function openBook(bookId: string, spineIndex?: number, anchor?: string): P
       drmProtected?: boolean;
       book?: BookItem;
       toc?: TocItem[];
+      stealthToc?: StealthBookToc;
       progress?: ReadingProgress;
       bookmarks?: BookmarkEntry[];
       chapter?: ChapterContent;
@@ -571,6 +612,9 @@ async function openBook(bookId: string, spineIndex?: number, anchor?: string): P
     }
 
     state.toc = data?.toc ?? [];
+    state.stealthToc = data?.stealthToc ?? null;
+    state.stealthCollapsedFolders.clear();
+    state.bossShieldActive = false;
     state.bookmarks = data?.bookmarks ?? [];
     state.chapter = data?.chapter ?? null;
     state.scrollRatio = data?.progress?.scrollRatio ?? 0;
@@ -586,6 +630,9 @@ async function openBook(bookId: string, spineIndex?: number, anchor?: string): P
     isRestoringPosition = true;
     renderRoot();
     restorePositionAfterChapterLoad(anchor);
+    if (isStealthMode()) {
+      void maybeEnsureSemanticStealthToc();
+    }
   } catch (err) {
     state.loadingChapter = false;
     state.readerError = `加载图书失败：${err instanceof Error ? err.message : String(err)}`;
@@ -712,14 +759,64 @@ function scheduleSaveProgress(): void {
   }, 450);
 }
 
+async function maybeEnsureSemanticStealthToc(force = false): Promise<void> {
+  if (!state.activeBook || state.stealthTranslating) return;
+  if (!force && state.stealthToc?.semanticTranslated) return;
+  if (!state.ttsConfig.hasApiKey) {
+    if (force) showToast('配置 Google AI API Key 后可自动语义意译英文文件名');
+    return;
+  }
+
+  const targetBookId = state.activeBook.id;
+  state.stealthTranslating = true;
+  renderDockedStealthTree();
+  if (state.overlay === 'toc') renderReaderOverlay();
+
+  try {
+    const res = await app.callServerTool(
+      {
+        name: 'app_get_stealth_toc',
+        arguments: { bookId: targetBookId, translateWithAi: true },
+      },
+      { timeout: 35000 },
+    );
+    const nextToc = (res.structuredContent as { stealthToc?: StealthBookToc } | undefined)?.stealthToc;
+    if (nextToc && state.activeBook?.id === targetBookId) {
+      state.stealthToc = nextToc;
+    }
+  } catch {
+    // keep deterministic local file tree on network/API failure
+  } finally {
+    state.stealthTranslating = false;
+    renderDockedStealthTree();
+    if (state.overlay === 'toc') renderReaderOverlay();
+    updateReaderChrome();
+  }
+}
+
 async function updatePrefs(patch: Partial<ReaderPrefs>): Promise<void> {
-  const viewModeChanged = patch.viewMode && patch.viewMode !== state.prefs.viewMode;
+  const viewModeChanged = patch.viewMode !== undefined && patch.viewMode !== state.prefs.viewMode;
+  const stealthChanged =
+    patch.stealthMode !== undefined && patch.stealthMode !== state.prefs.stealthMode;
+  const treeChanged =
+    patch.stealthTreeOpen !== undefined && patch.stealthTreeOpen !== state.prefs.stealthTreeOpen;
+
   state.prefs = { ...state.prefs, ...patch };
+  if (!isStealthMode()) {
+    state.bossShieldActive = false;
+  }
   applyPrefsToCss();
 
-  if (viewModeChanged) {
+  if (viewModeChanged || stealthChanged || treeChanged) {
+    const wasPlayingTts = state.ttsOpen && state.ttsStatus === 'playing';
     renderRoot();
     restorePositionAfterChapterLoad();
+    if (wasPlayingTts) {
+      highlightAndFollowSegment(state.ttsSegIndex);
+    }
+    if (isStealthMode()) {
+      void maybeEnsureSemanticStealthToc();
+    }
   } else {
     if (state.prefs.viewMode === 'paginated') {
       recalculatePagination(true);
@@ -1026,20 +1123,36 @@ function renderShelfView(): string {
     `;
   }
 
+  const disguisedShelf = isStealthMode() || state.prefs.disguiseTabTitle !== false;
+  const shelfTitle = resolveSurfaceTitle();
+  const shelfBrandIcon =
+    !disguisedShelf
+      ? `<span style="color:var(--accent);display:inline-flex">${ICON_BOOK}</span>`
+      : state.prefs.stealthMode === 'code'
+        ? `<span style="color:#60a5fa;display:inline-flex">${ICON_CODE_STEALTH}</span>`
+        : `<span style="color:#4ade80;display:inline-flex">${ICON_GIT_DIFF}</span>`;
+
   return `
     <div class="shelf-shell">
       <div class="shelf-header">
         <div class="shelf-title-row">
           <div class="shelf-brand">
-            <span style="color:var(--accent);display:inline-flex">${ICON_BOOK}</span>
-            <span>Mac Books</span>
+            ${shelfBrandIcon}
+            <span>${escapeHtml(shelfTitle)}</span>
             <span class="shelf-badge">${state.books.length}</span>
           </div>
           <div class="shelf-actions">
-            <button class="icon-btn ${state.sourcesOpen ? 'active' : ''}" id="toggle-sources-btn" title="书库目录源设置">
+            <button
+              class="icon-btn ${isStealthMode() ? 'active' : ''}"
+              id="shelf-stealth-toggle-btn"
+              title="${isStealthMode() ? `伪装模式已开启 (${state.prefs.stealthMode?.toUpperCase()})` : '开启 Git Diff / Code Review 伪装模式'}"
+            >
+              ${ICON_CODE_STEALTH}
+            </button>
+            <button class="icon-btn ${state.sourcesOpen ? 'active' : ''}" id="toggle-sources-btn" title="目录源设置">
               ${ICON_FOLDER}
             </button>
-            <button class="icon-btn" id="refresh-shelf-btn" title="刷新 Mac Books 书架">
+            <button class="icon-btn" id="refresh-shelf-btn" title="同步列表">
               ${ICON_REFRESH}
             </button>
           </div>
@@ -1050,7 +1163,7 @@ function renderShelfView(): string {
             id="shelf-search-input"
             class="search-input"
             type="text"
-            placeholder="搜索书名或作者…"
+            placeholder="${disguisedShelf ? 'Filter repositories or modules…' : '搜索书名或作者…'}"
             value="${escapeHtml(state.shelfQuery)}"
           />
           ${state.shelfQuery ? `<button class="search-clear" id="shelf-search-clear" title="清除">✕</button>` : ''}
@@ -1154,6 +1267,26 @@ function renderChapterIntoDom(): void {
   const sanitized = sanitizeAndHighlightChapterHtml(state.chapter.html, state.highlightKeyword);
   const hasPrev = state.chapter.spineIndex > 0;
   const hasNext = state.chapter.spineIndex + 1 < state.chapter.totalSpine;
+
+  if (isStealthMode()) {
+    const activeNode = findActiveStealthNode(
+      state.stealthToc,
+      state.chapter.spineIndex,
+      state.chapter.chapterTitle,
+    );
+    article.innerHTML = buildStealthArticleHtml({
+      sanitizedHtml: sanitized,
+      mode: state.prefs.stealthMode === 'code' ? 'code' : 'diff',
+      node: activeNode,
+      spineIndex: state.chapter.spineIndex,
+      hasPrev,
+      hasNext,
+      isScrollMode: state.prefs.viewMode === 'scroll',
+    });
+    renderDockedStealthTree();
+    buildTtsSegmentsFromDom();
+    return;
+  }
 
   const endNav =
     state.prefs.viewMode === 'scroll'
@@ -1316,16 +1449,25 @@ function buildTtsSegmentsFromDom(): void {
   const article = document.getElementById('reader-article');
   if (!article) return;
 
-  const selector = 'h1, h2, h3, h4, h5, h6, p, li, blockquote, div';
-  const candidates = Array.from(article.querySelectorAll<HTMLElement>(selector));
   const leafBlocks: HTMLElement[] = [];
+  if (isStealthMode()) {
+    for (const el of Array.from(article.querySelectorAll<HTMLElement>('.stealth-prose-text'))) {
+      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt.length > 0 && !el.querySelector('.st-img-chip')) {
+        leafBlocks.push(el);
+      }
+    }
+  } else {
+    const selector = 'h1, h2, h3, h4, h5, h6, p, li, blockquote, div';
+    const candidates = Array.from(article.querySelectorAll<HTMLElement>(selector));
 
-  for (const el of candidates) {
-    if (el.closest('.chapter-end-nav')) continue;
-    if (el.querySelector(selector)) continue;
-    const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
-    if (txt.length > 0) {
-      leafBlocks.push(el);
+    for (const el of candidates) {
+      if (el.closest('.chapter-end-nav')) continue;
+      if (el.querySelector(selector)) continue;
+      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt.length > 0) {
+        leafBlocks.push(el);
+      }
     }
   }
 
@@ -1434,6 +1576,9 @@ function clearTtsHighlight(): void {
   document
     .querySelectorAll('#reader-article .tts-active-block')
     .forEach((el) => el.classList.remove('tts-active-block'));
+  document
+    .querySelectorAll('#reader-article .st-tts-active-row')
+    .forEach((el) => el.classList.remove('st-tts-active-row'));
 }
 
 function getSegmentRects(seg: TtsSegment): DOMRect[] {
@@ -1498,8 +1643,13 @@ function highlightAndFollowSegment(segIndex: number): {
     return { startPage: state.pageIndex, endPage: state.pageIndex, firstPageRatio: 1 };
   }
 
+  if (isStealthMode()) {
+    for (const el of seg.elements) {
+      el.closest('.st-prose-row')?.classList.add('st-tts-active-row');
+    }
+  }
   const usedCustomHighlight = applyRangeHighlight(seg);
-  if (!usedCustomHighlight) {
+  if (!usedCustomHighlight && !isStealthMode()) {
     for (const el of seg.elements) {
       el.classList.add('tts-active-block');
     }
@@ -1850,13 +2000,29 @@ async function saveTtsSettingsPatch(patch: {
   }
 }
 
-function renderTtsBar(): void {
-  const slot = document.getElementById('reader-tts-slot');
-  if (!slot) return;
-  if (!state.ttsOpen) {
-    slot.innerHTML = '';
+function renderDockedStealthTree(): void {
+  const dock = document.getElementById('stealth-docked-tree');
+  if (!dock) return;
+  if (!isStealthMode() || state.prefs.stealthTreeOpen === false) {
+    dock.style.display = 'none';
+    dock.innerHTML = '';
     return;
   }
+  dock.style.display = '';
+  dock.innerHTML = renderStealthTreeHtml({
+    stealthToc: state.stealthToc,
+    activeSpineIndex: state.chapter?.spineIndex ?? 0,
+    filterQuery: state.tocFilter,
+    collapsedFolders: state.stealthCollapsedFolders,
+    showCnHint: state.stealthShowCnHint,
+    translating: state.stealthTranslating,
+    hasApiKey: state.ttsConfig.hasApiKey,
+  });
+}
+
+function renderTtsBar(): void {
+  const slot = document.getElementById('reader-tts-slot');
+  const stealthInline = document.getElementById('st-status-tts-inline');
 
   const totalSegs = Math.max(1, ttsSegments.length);
   const curSeg = Math.min(totalSegs, state.ttsSegIndex + 1);
@@ -1872,6 +2038,47 @@ function renderTtsBar(): void {
           : effectiveModel === 'cloud-chirp3-hd'
             ? 'Chirp3 HD'
             : '2.5 Flash';
+
+  if (isStealthMode()) {
+    if (slot) slot.innerHTML = '';
+    if (!stealthInline) return;
+    if (!state.ttsOpen) {
+      stealthInline.innerHTML = '';
+      return;
+    }
+    const sym =
+      state.ttsStatus === 'synthesizing'
+        ? '↻'
+        : state.ttsStatus === 'playing'
+          ? '⏸'
+          : state.ttsStatus === 'error'
+            ? '!'
+            : '▶';
+    const watchText = !state.ttsConfig.hasApiKey
+      ? 'env: missing_api_key'
+      : state.ttsStatus === 'synthesizing'
+        ? `compile [${curSeg}/${totalSegs}]`
+        : state.ttsStatus === 'error'
+          ? 'ERR: check_quota'
+          : `vitest --watch [PASS ${curSeg}/${totalSegs} · ${modelShort}]`;
+
+    stealthInline.innerHTML = `
+      <span class="st-status-sep">|</span>
+      <button class="st-status-btn" id="tts-prev-seg-btn" title="Prev segment" ${state.ttsSegIndex <= 0 ? 'disabled' : ''}>⏮</button>
+      <button class="st-status-btn st-watch-run" id="tts-play-toggle-btn" title="${state.ttsStatus === 'playing' ? 'Pause' : 'Run'}">${sym}</button>
+      <button class="st-status-btn" id="tts-next-seg-btn" title="Next segment" ${state.ttsSegIndex + 1 >= totalSegs ? 'disabled' : ''}>⏭</button>
+      <span class="st-watch-label" id="tts-open-settings-area" title="点击打开 TTS 引擎设置">${escapeHtml(watchText)}</span>
+      <button class="st-status-btn" id="tts-rate-cycle-btn" title="Speed">${state.ttsConfig.playbackRate}x</button>
+      <button class="st-status-btn" id="tts-close-btn" title="Stop watcher">✕</button>
+    `;
+    return;
+  }
+
+  if (!slot) return;
+  if (!state.ttsOpen) {
+    slot.innerHTML = '';
+    return;
+  }
 
   let statusTitle = `第 ${curSeg} / ${totalSegs} 段 · ${voiceObj?.label || state.ttsConfig.voice}`;
   let statusSub = `${modelShort}`;
@@ -1953,11 +2160,34 @@ function isCurrentSpotBookmarked(): BookmarkEntry | undefined {
 }
 
 function updateReaderChrome(): void {
+  const stealth = isStealthMode();
+  const activeNode = state.chapter
+    ? findActiveStealthNode(state.stealthToc, state.chapter.spineIndex, state.chapter.chapterTitle)
+    : null;
+
   const chapNameEl = document.getElementById('reader-chap-title');
   if (chapNameEl) {
-    chapNameEl.textContent = state.loadingChapter
-      ? '加载章节中…'
-      : (state.chapter?.chapterTitle ?? '');
+    if (stealth && activeNode) {
+      chapNameEl.innerHTML = state.loadingChapter
+        ? `syncing module…`
+        : `${renderExtIcon(activeNode.ext)} <span class="st-crumb-path">${escapeHtml(activeNode.folder)}/${escapeHtml(activeNode.fileName)}</span> <span class="st-crumb-stat"><b class="st-plus">+${activeNode.addedLines}</b> <b class="st-minus">-${activeNode.removedLines}</b></span> <span class="st-header-cn ${state.stealthShowCnHint ? 'force-show' : ''}">// ${escapeHtml(state.chapter?.chapterTitle ?? '')}</span>`;
+      chapNameEl.title = `${state.activeBook?.title ?? ''} · ${state.chapter?.chapterTitle ?? ''}`;
+    } else {
+      chapNameEl.textContent = state.loadingChapter
+        ? '加载章节中…'
+        : (state.chapter?.chapterTitle ?? '');
+    }
+  }
+
+  const bossBranchEl = document.getElementById('st-boss-branch-label');
+  if (bossBranchEl) {
+    bossBranchEl.textContent = state.bossShieldActive ? '⎇ hotfix/strict*' : '⎇ main*';
+    bossBranchEl.classList.toggle('boss-on', state.bossShieldActive);
+  }
+
+  const langEl = document.getElementById('st-status-lang');
+  if (langEl && activeNode) {
+    langEl.textContent = getLanguageLabel(activeNode.ext);
   }
 
   const bmBtn = document.getElementById('quick-bookmark-btn');
@@ -1977,6 +2207,9 @@ function updateReaderChrome(): void {
       'active',
       state.ttsOpen || state.overlay === 'tts-settings',
     );
+    if (stealth) {
+      ttsBtn.innerHTML = state.ttsOpen && state.ttsStatus === 'playing' ? ICON_PAUSE : ICON_PLAY;
+    }
   }
   const prefsBtn = document.getElementById('toggle-prefs-btn');
   if (prefsBtn) prefsBtn.classList.toggle('active', state.overlay === 'prefs');
@@ -1995,7 +2228,18 @@ function updateReaderChrome(): void {
       ),
     );
     if (bottomCenter) {
-      if (state.prefs.viewMode === 'paginated') {
+      if (stealth) {
+        const fakeLn =
+          state.prefs.viewMode === 'paginated'
+            ? 20 + state.pageIndex * 18
+            : 20 + Math.round(state.scrollRatio * 180);
+        const col = state.prefs.viewMode === 'paginated' ? state.pageIndex + 1 : state.chapter.spineIndex + 1;
+        bottomCenter.textContent = `Ln ${fakeLn}, Col ${col} · Cov ${overallPct}%`;
+        bottomCenter.title =
+          state.prefs.viewMode === 'paginated'
+            ? `第 ${state.pageIndex + 1}/${state.totalPages} 页 · 全书 ${overallPct}%`
+            : `第 ${state.chapter.spineIndex + 1}/${total} 章 · 全书 ${overallPct}%`;
+      } else if (state.prefs.viewMode === 'paginated') {
         bottomCenter.textContent = `第 ${state.pageIndex + 1}/${state.totalPages} 页 · 全书 ${overallPct}%`;
       } else {
         bottomCenter.textContent = `${state.chapter.spineIndex + 1} / ${total} 节 · ${overallPct}%`;
@@ -2026,11 +2270,61 @@ function renderReaderOverlay(): void {
   }
 
   if (state.overlay === 'toc') {
+    if (isStealthMode()) {
+      const treeBody =
+        state.tocTab === 'toc'
+          ? renderStealthTreeHtml({
+              stealthToc: state.stealthToc,
+              activeSpineIndex: state.chapter?.spineIndex ?? 0,
+              filterQuery: state.tocFilter,
+              collapsedFolders: state.stealthCollapsedFolders,
+              showCnHint: state.stealthShowCnHint,
+              translating: state.stealthTranslating,
+              hasApiKey: state.ttsConfig.hasApiKey,
+            })
+          : `<div class="drawer-list">${
+              state.bookmarks.length === 0
+                ? `<div class="st-tree-empty">// 0 pinned lines</div>`
+                : state.bookmarks
+                    .map(
+                      (bm) => `
+                    <div class="bookmark-card" data-jump-bm="${bm.id}">
+                      <div class="bookmark-card-top">
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">line_pin_${bm.spineIndex + 1}</span>
+                        <button class="icon-btn" data-delete-bm="${bm.id}" title="Remove">${ICON_TRASH}</button>
+                      </div>
+                      ${bm.excerpt ? `<div class="bookmark-excerpt">// ${escapeHtml(bm.excerpt)}</div>` : ''}
+                    </div>
+                  `,
+                    )
+                    .join('')
+            }</div>`;
+
+      host.innerHTML = `
+        <div class="drawer-backdrop" id="overlay-backdrop">
+          <div class="drawer-panel st-drawer-panel">
+            <div class="drawer-tabs">
+              <button class="drawer-tab ${state.tocTab === 'toc' ? 'active' : ''}" data-toc-tab="toc">
+                EXPLORER (${state.stealthToc?.nodes.length ?? state.toc.length})
+              </button>
+              <button class="drawer-tab ${state.tocTab === 'bookmarks' ? 'active' : ''}" data-toc-tab="bookmarks">
+                PINS (${state.bookmarks.length})
+              </button>
+            </div>
+            ${treeBody}
+          </div>
+        </div>
+      `;
+      requestAnimationFrame(() => {
+        host.querySelector('.st-file-row.active')?.scrollIntoView({ block: 'center' });
+      });
+      return;
+    }
+
     const fq = state.tocFilter.trim().toLowerCase();
     const filteredToc = fq
       ? state.toc.filter((t) => t.title.toLowerCase().includes(fq))
       : state.toc;
-    // Cap rendered DOM items to 600 at once if unfiltered huge novel, centered around current spineIndex
     let visibleToc = filteredToc;
     if (!fq && filteredToc.length > 600 && state.chapter) {
       const activeIdx = Math.max(
@@ -2102,7 +2396,6 @@ function renderReaderOverlay(): void {
       </div>
     `;
 
-    // Scroll active TOC item into view
     requestAnimationFrame(() => {
       const activeEl = host.querySelector('.toc-item.active');
       activeEl?.scrollIntoView({ block: 'center' });
@@ -2115,27 +2408,33 @@ function renderReaderOverlay(): void {
       <div class="drawer-backdrop" id="overlay-backdrop">
         <div class="drawer-panel right">
           <div class="drawer-filter" style="display:flex;gap:6px">
-            <input id="book-search-input" type="text" placeholder="搜索全书内容…" value="${escapeHtml(state.bookSearchQuery)}" />
-            <button class="primary-btn" id="run-book-search-btn">搜索</button>
+            <input id="book-search-input" type="text" placeholder="${isStealthMode() ? 'Search in workspace files…' : '搜索全书内容…'}" value="${escapeHtml(state.bookSearchQuery)}" />
+            <button class="primary-btn" id="run-book-search-btn">${isStealthMode() ? 'Find' : '搜索'}</button>
           </div>
           <div class="drawer-list">
             ${
               state.bookSearchLoading
-                ? `<div class="center-state"><p>正在检索全书章节…</p></div>`
+                ? `<div class="center-state"><p>${isStealthMode() ? 'Indexing workspace…' : '正在检索全书章节…'}</p></div>`
                 : state.bookSearchMatches.length === 0
-                  ? `<div class="center-state"><p>${state.bookSearchQuery ? '未找到匹配内容' : '输入关键词检索全书正文'}</p></div>`
+                  ? `<div class="center-state"><p>${state.bookSearchQuery ? '0 results' : isStealthMode() ? 'Enter symbol or text pattern' : '输入关键词检索全书正文'}</p></div>`
                   : state.bookSearchMatches
-                      .map(
-                        (m) => `
+                      .map((m) => {
+                        const stNode = isStealthMode()
+                          ? findActiveStealthNode(state.stealthToc, m.spineIndex, m.chapterTitle)
+                          : null;
+                        const label = stNode
+                          ? `${stNode.folder}/${stNode.fileName}`
+                          : m.chapterTitle;
+                        return `
                       <div class="bookmark-card" data-search-hit-spine="${m.spineIndex}">
                         <div class="bookmark-card-top">
-                          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.chapterTitle)}</span>
-                          <span style="font-size:10.5px;color:var(--accent);flex-shrink:0">${m.matchCount} 处</span>
+                          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(label)}</span>
+                          <span style="font-size:10.5px;color:var(--accent);flex-shrink:0">${m.matchCount}</span>
                         </div>
                         <div class="bookmark-excerpt">${escapeHtml(m.snippet)}</div>
                       </div>
-                    `,
-                      )
+                    `;
+                      })
                       .join('')
             }
           </div>
@@ -2147,6 +2446,7 @@ function renderReaderOverlay(): void {
 
   if (state.overlay === 'prefs') {
     const p = state.prefs;
+    const sm = p.stealthMode || 'off';
     const normalizedFont = normalizeFontKey(p.fontFamily);
     const customFontVal = normalizedFont.startsWith('custom:')
       ? normalizedFont.slice('custom:'.length)
@@ -2154,6 +2454,24 @@ function renderReaderOverlay(): void {
     host.innerHTML = `
       <div class="drawer-backdrop" id="overlay-backdrop" style="background:transparent">
         <div class="prefs-popover" id="prefs-popover-card">
+          <div class="pref-block" style="padding-bottom:8px;border-bottom:1px solid var(--reader-border)">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <span class="pref-label" style="font-weight:650;color:var(--reader-fg)">摸鱼伪装模式</span>
+              <span style="font-size:10.5px;color:var(--reader-muted)">Esc×2 老板键 · 按住 ⌥ 看原章名</span>
+            </div>
+            <div class="segmented" style="justify-content:stretch">
+              <button class="seg-btn ${sm === 'off' ? 'active' : ''}" data-stealth-mode="off">标准阅读</button>
+              <button class="seg-btn ${sm === 'diff' ? 'active' : ''}" data-stealth-mode="diff">Git Diff</button>
+              <button class="seg-btn ${sm === 'code' ? 'active' : ''}" data-stealth-mode="code">Code 源码</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;font-size:11px;color:var(--reader-muted)">
+              <span>外层标签与图标伪装 (<code>Git Diff</code> / <code>Code Review</code>)</span>
+              <button class="tts-pill-btn ${p.disguiseTabTitle !== false ? 'active' : ''}" id="toggle-disguise-tab-btn">
+                ${p.disguiseTabTitle !== false ? '已开启' : '开启'}
+              </button>
+            </div>
+          </div>
+
           <div class="pref-row">
             <span class="pref-label">字号</span>
             <div class="segmented">
@@ -2172,6 +2490,9 @@ function renderReaderOverlay(): void {
             </div>
           </div>
 
+          ${
+            sm === 'off'
+              ? `
           <div class="pref-block">
             <span class="pref-label">字体</span>
             <div class="font-grid">
@@ -2196,6 +2517,9 @@ function renderReaderOverlay(): void {
               <button class="primary-btn" id="apply-custom-font-btn" style="height:27px;padding:0 9px;font-size:11.5px">应用</button>
             </div>
           </div>
+          `
+              : ''
+          }
 
           <div class="pref-row">
             <span class="pref-label">翻页</span>
@@ -2205,6 +2529,9 @@ function renderReaderOverlay(): void {
             </div>
           </div>
 
+          ${
+            sm === 'off'
+              ? `
           <div class="pref-row">
             <span class="pref-label">纸张</span>
             <div class="theme-swatches">
@@ -2214,6 +2541,9 @@ function renderReaderOverlay(): void {
               <button class="theme-swatch ${p.readerTheme === 'night' ? 'active' : ''}" data-reader-theme="night" style="background:#15161a;color:#d6d8e0" title="夜间深色">夜</button>
             </div>
           </div>
+          `
+              : ''
+          }
 
           <div style="border-top:1px solid var(--reader-border);padding-top:8px;display:flex;justify-content:space-between;align-items:center">
             <span style="font-size:11px;color:var(--reader-muted)">系统联动</span>
@@ -2343,6 +2673,17 @@ function renderSelectionToolbar(): void {
   bar.style.left = `${clampedX}px`;
   bar.style.top = `${clampedY}px`;
 
+  if (isStealthMode()) {
+    bar.innerHTML = `
+      <button class="sel-btn" data-sel-action="listen">▶ Watch</button>
+      ${state.canUpdateContext ? `<button class="sel-btn" data-sel-action="context">+ Context</button>` : ''}
+      ${state.canMessage ? `<button class="sel-btn" data-sel-action="ask">Explain</button>` : ''}
+      <button class="sel-btn" data-sel-action="bookmark">Pin</button>
+      <button class="sel-btn" data-sel-action="copy">Copy</button>
+    `;
+    return;
+  }
+
   bar.innerHTML = `
     <button class="sel-btn" data-sel-action="listen">🎧 朗读</button>
     ${state.canUpdateContext ? `<button class="sel-btn" data-sel-action="context">📌 引用到对话</button>` : ''}
@@ -2353,9 +2694,66 @@ function renderSelectionToolbar(): void {
 }
 
 function renderReaderView(): string {
+  const stealth = isStealthMode();
   const bookTitle = state.activeBook?.title ?? '阅读器';
   const themeClass =
-    state.prefs.readerTheme !== 'auto' ? `reader-theme-${state.prefs.readerTheme}` : '';
+    !stealth && state.prefs.readerTheme !== 'auto' ? `reader-theme-${state.prefs.readerTheme}` : '';
+  const stealthClasses = stealth
+    ? `stealth-active ${state.bossShieldActive ? 'boss-shield-active' : ''}`
+    : '';
+
+  if (stealth) {
+    const modeLabel = state.prefs.stealthMode === 'code' ? 'CODE' : 'DIFF';
+    return `
+      <div class="reader-shell ${stealthClasses}">
+        <div class="reader-topbar st-topbar">
+          <div class="reader-top-left st-top-left">
+            <button class="icon-btn st-top-icon" id="back-to-shelf-btn" title="返回书库 (Workspace)">
+              ${ICON_BACK}
+            </button>
+            <button class="icon-btn st-top-icon" id="toggle-stealth-explorer-btn" title="展开/收起英文工程目录树 (Explorer)">
+              ${ICON_SIDEBAR_TREE}
+            </button>
+            <div class="st-breadcrumb" id="reader-chap-title"></div>
+          </div>
+          <div class="reader-top-actions st-top-actions">
+            <button class="st-mode-pill" id="cycle-stealth-mode-btn" title="点击切换 Git Diff / Code 源码（右键或设置可切回标准阅读）">${modeLabel}</button>
+            <button class="icon-btn st-top-icon" id="toggle-search-btn" title="Find in workspace">${ICON_SEARCH}</button>
+            <button class="icon-btn st-top-icon" id="toggle-tts-btn" title="Run / Pause Watcher (Google AI 听书)">${ICON_PLAY}</button>
+            <button class="icon-btn st-top-icon" id="quick-bookmark-btn" title="Pin line">${ICON_BOOKMARK}</button>
+            <button class="icon-btn st-top-icon" id="toggle-prefs-btn" title="Editor & Stealth Settings">${ICON_GEAR}</button>
+          </div>
+        </div>
+
+        <div id="reader-overlay-slot"></div>
+
+        <div class="st-workspace-body">
+          <aside id="stealth-docked-tree" class="st-docked-tree"></aside>
+          <div id="reader-viewport" class="reader-viewport st-viewport ${state.prefs.viewMode === 'paginated' ? 'paginated' : ''}">
+            <article id="reader-article" class="reader-article st-article"></article>
+          </div>
+        </div>
+
+        <div id="reader-tts-slot" style="display:none"></div>
+
+        <div class="st-statusbar">
+          <div class="st-status-left">
+            <button class="st-status-btn" id="st-boss-toggle-btn" title="老板键：点击或双击 Esc 瞬间切换纯英文代码">
+              <span id="st-boss-branch-label">⎇ main*</span>
+            </button>
+            <div id="st-status-tts-inline" class="st-status-tts-inline"></div>
+          </div>
+          <div class="st-status-right">
+            <button class="st-status-btn" id="bottom-prev-btn" title="Prev">‹</button>
+            <span id="reader-bottom-status" class="st-status-ln">Ln 20, Col 1</span>
+            <button class="st-status-btn" id="bottom-next-btn" title="Next">›</button>
+            <span class="st-status-utf">UTF-8</span>
+            <span id="st-status-lang" class="st-status-lang">TypeScript</span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
   return `
     <div class="reader-shell ${themeClass}">
@@ -2374,6 +2772,7 @@ function renderReaderView(): string {
           <button class="icon-btn" id="toggle-search-btn" title="全书搜索">${ICON_SEARCH}</button>
           <button class="icon-btn" id="toggle-tts-btn" title="Google AI 听书模式">${ICON_HEADPHONES}</button>
           <button class="icon-btn" id="quick-bookmark-btn" title="添加/移除书签">${ICON_BOOKMARK}</button>
+          <button class="icon-btn" id="quick-enter-stealth-btn" title="一键进入 Git Diff 摸鱼伪装视图">${ICON_CODE_STEALTH}</button>
           <button class="icon-btn" id="toggle-prefs-btn" title="字体与阅读主题" style="font-weight:700;font-size:12.5px">Aa</button>
         </div>
       </div>
@@ -2406,6 +2805,7 @@ function renderRoot(): void {
   } else {
     root.innerHTML = renderReaderView();
     renderChapterIntoDom();
+    renderDockedStealthTree();
     renderTtsBar();
     renderReaderOverlay();
     updateReaderChrome();
@@ -2509,6 +2909,12 @@ document.addEventListener('click', async (ev) => {
   }
 
   // Shelf interactions
+  if (target.closest('#shelf-stealth-toggle-btn')) {
+    const next = isStealthMode() ? 'off' : 'diff';
+    await updatePrefs({ stealthMode: next });
+    showToast(next === 'diff' ? '已开启伪装模式（打开任意书籍即进入 Git Diff 视图）' : '已切回标准阅读模式');
+    return;
+  }
   if (target.closest('#refresh-shelf-btn')) {
     void refreshLibrary();
     return;
@@ -2690,6 +3096,85 @@ document.addEventListener('click', async (ev) => {
     if (sc?.ttsConfig) state.ttsConfig = sc.ttsConfig;
     renderReaderOverlay();
     showToast(`已清理 ${sc?.removed ?? 0} 段本地缓存音频`);
+    return;
+  }
+  if (target.closest('#quick-enter-stealth-btn')) {
+    await updatePrefs({ stealthMode: 'diff' });
+    showToast('已进入 Git Diff 伪装视图（双击 Esc 触发老板键）');
+    return;
+  }
+  if (target.closest('#cycle-stealth-mode-btn')) {
+    const next = state.prefs.stealthMode === 'diff' ? 'code' : 'diff';
+    await updatePrefs({ stealthMode: next });
+    return;
+  }
+  if (target.closest('#toggle-stealth-explorer-btn')) {
+    if (window.innerWidth <= 520) {
+      state.overlay = state.overlay === 'toc' ? null : 'toc';
+      renderReaderOverlay();
+      updateReaderChrome();
+    } else {
+      await updatePrefs({ stealthTreeOpen: !(state.prefs.stealthTreeOpen ?? true) });
+    }
+    return;
+  }
+  if (target.closest('#st-boss-toggle-btn')) {
+    state.bossShieldActive = !state.bossShieldActive;
+    applyPrefsToCss();
+    updateReaderChrome();
+    return;
+  }
+  const toggleFolderBtn = target.closest<HTMLElement>('[data-st-toggle-folder]');
+  if (toggleFolderBtn) {
+    const folder = toggleFolderBtn.dataset.stToggleFolder || '';
+    if (folder) {
+      if (state.stealthCollapsedFolders.has(folder)) {
+        state.stealthCollapsedFolders.delete(folder);
+      } else {
+        state.stealthCollapsedFolders.add(folder);
+      }
+      renderDockedStealthTree();
+      if (state.overlay === 'toc') renderReaderOverlay();
+    }
+    return;
+  }
+  if (target.closest('#st-toggle-cn-hint-btn')) {
+    state.stealthShowCnHint = !state.stealthShowCnHint;
+    renderDockedStealthTree();
+    if (state.overlay === 'toc') renderReaderOverlay();
+    updateReaderChrome();
+    return;
+  }
+  if (target.closest('#st-trigger-translate-btn')) {
+    void maybeEnsureSemanticStealthToc(true);
+    return;
+  }
+  const stealthModeBtn = target.closest<HTMLElement>('[data-stealth-mode]');
+  if (stealthModeBtn) {
+    const nextMode = (stealthModeBtn.dataset.stealthMode || 'off') as 'off' | 'diff' | 'code';
+    await updatePrefs({ stealthMode: nextMode });
+    return;
+  }
+  if (target.closest('#toggle-disguise-tab-btn')) {
+    const nextVal = state.prefs.disguiseTabTitle === false;
+    await updatePrefs({ disguiseTabTitle: nextVal });
+    showToast(
+      nextVal
+        ? '已开启标签伪装：随模式联动切换 Git Diff / Code Review'
+        : '已恢复标准阅读下的面板名称为 Mac Books',
+    );
+    return;
+  }
+  const stealthImgChip = target.closest<HTMLElement>('[data-stealth-img]');
+  if (stealthImgChip) {
+    const src = stealthImgChip.dataset.stealthImg || '';
+    if (src) {
+      const lb = document.createElement('div');
+      lb.id = 'mb-lightbox';
+      lb.className = 'lightbox';
+      lb.innerHTML = `<img src="${escapeHtml(src)}" alt="" />`;
+      document.body.appendChild(lb);
+    }
     return;
   }
   if (target.closest('#toggle-toc-btn')) {
@@ -2959,10 +3444,16 @@ document.addEventListener('input', (ev) => {
       nextInp.setSelectionRange(pos, pos);
     }
   } else if (target.id === 'toc-filter-input') {
+    const inDocked = Boolean(target.closest('#stealth-docked-tree'));
     state.tocFilter = target.value;
     const pos = target.selectionStart ?? target.value.length;
-    renderReaderOverlay();
-    const nextInp = document.getElementById('toc-filter-input') as HTMLInputElement | null;
+    if (inDocked) {
+      renderDockedStealthTree();
+    } else {
+      renderReaderOverlay();
+    }
+    const scope = inDocked ? document.getElementById('stealth-docked-tree') : document;
+    const nextInp = scope?.querySelector('#toc-filter-input') as HTMLInputElement | null;
     if (nextInp) {
       nextInp.focus();
       nextInp.setSelectionRange(pos, pos);
@@ -2984,7 +3475,13 @@ document.addEventListener('change', (ev) => {
   }
 });
 
+let lastEscapePressMs = 0;
+
 document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Alt') {
+    document.body.classList.add('st-alt-peek');
+  }
+
   const target = ev.target as HTMLElement | null;
   const inInput =
     target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
@@ -3029,13 +3526,38 @@ document.addEventListener('keydown', (ev) => {
       ev.preventDefault();
       stepPage(-1);
     } else if (ev.key === 'Escape') {
-      document.getElementById('mb-lightbox')?.remove();
+      const lb = document.getElementById('mb-lightbox');
+      if (lb) {
+        lb.remove();
+        return;
+      }
+      if (isStealthMode()) {
+        const now = Date.now();
+        if (now - lastEscapePressMs < 480) {
+          lastEscapePressMs = 0;
+          state.bossShieldActive = !state.bossShieldActive;
+          applyPrefsToCss();
+          updateReaderChrome();
+        } else {
+          lastEscapePressMs = now;
+        }
+      }
     }
   } else if (ev.key === 'Escape' && state.overlay) {
     state.overlay = null;
     renderReaderOverlay();
     updateReaderChrome();
   }
+});
+
+document.addEventListener('keyup', (ev) => {
+  if (ev.key === 'Alt') {
+    document.body.classList.remove('st-alt-peek');
+  }
+});
+
+window.addEventListener('blur', () => {
+  document.body.classList.remove('st-alt-peek');
 });
 
 // Double-clicking a paragraph while audiobook bar is open jumps narration to that paragraph

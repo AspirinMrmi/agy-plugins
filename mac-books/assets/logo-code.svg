@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="codeBg" x1="12" y1="10" x2="116" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2638"/>
+      <stop offset="100%" stop-color="#141926"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#codeBg)" stroke="#334155" stroke-width="4"/>
+  <!-- Crisp < / > code review brackets -->
+  <polyline points="46 42 24 64 46 86" fill="none" stroke="#60A5FA" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="82 42 104 64 82 86" fill="none" stroke="#60A5FA" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="70" y1="36" x2="58" y2="92" stroke="#38BDF8" stroke-width="8.5" stroke-linecap="round"/>
+</svg>

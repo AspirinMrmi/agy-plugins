@@ -1,6 +1,6 @@
 {
   "name": "agy-plugin-mac-books",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Antigravity MCP App plugin for reading macOS Apple Books in the side panel.",
